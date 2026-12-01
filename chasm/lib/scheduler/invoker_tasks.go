@@ -401,6 +401,10 @@ func (h *InvokerExecuteTaskHandler) startWorkflows(
 	var resultMutex sync.Mutex
 
 	for _, start := range invoker.getEligibleBufferedStarts() {
+		// Activity starts are dispatched as Nexus operations by the ProcessBuffer task.
+		if isActivityStart(start) {
+			continue
+		}
 		// Starts that haven't been executed yet will remain in `BufferedStarts`,
 		// without change, so another ExecuteTask will be immediately created to continue
 		// processing in a new task.
@@ -493,8 +497,7 @@ func (h *InvokerProcessBufferTaskHandler) Execute(
 	invoker.getOrCreateEventLog(ctx).LogEvent(ctx, "processBufferTask executed")
 
 	// Make sure we have something to start.
-	executionInfo := scheduler.Schedule.GetAction().GetStartWorkflow()
-	if executionInfo == nil {
+	if scheduler.Schedule.GetAction().GetStartWorkflow() == nil && !scheduler.isActivityAction() {
 		return queueerrors.NewUnprocessableTaskError("schedules must have an Action set")
 	}
 
@@ -523,9 +526,8 @@ func (h *InvokerProcessBufferTaskHandler) Execute(
 	}
 
 	// Update internal state and create new tasks.
-	invoker.recordProcessBufferResult(ctx, &result)
-
-	return nil
+	// Update internal state and create new tasks.
+	return invoker.recordProcessBufferResult(ctx, &result)
 }
 
 // processBuffer resolves the Invoker's buffered starts that haven't yet begun
@@ -536,7 +538,7 @@ func (h *InvokerProcessBufferTaskHandler) processBuffer(
 	invoker *Invoker,
 	scheduler *Scheduler,
 ) (result processBufferResult) {
-	runningWorkflows := invoker.runningWorkflowExecutions()
+	running := invoker.runningActionExecutions()
 	result.missedCatchupByActionRunning = make(map[bool]int64)
 
 	// Processing ignores starts that are already executing or backing off. An existing
@@ -586,7 +588,7 @@ func (h *InvokerProcessBufferTaskHandler) processBuffer(
 				// was already past this start's deadline.
 				// Note: if no prior action completed, DesiredTime is zero-valued,
 				// so After(deadline) is false, correctly yielding actionRunning=false.
-				actionRunning := len(runningWorkflows) > 0 ||
+				actionRunning := len(running) > 0 ||
 					start.GetDesiredTime().AsTime().After(deadline)
 				result.missedCatchupByActionRunning[actionRunning]++
 			}
@@ -613,10 +615,23 @@ func (h *InvokerProcessBufferTaskHandler) processBuffer(
 	})
 
 	// Terminate overrides cancel if both are requested.
+	// Workflow executions use the Execute task's queues. Activity executions are canceled and terminated through Nexus
+	// operations.
+	var runningWorkflows []*commonpb.WorkflowExecution
+	var runningActions []*schedulespb.ActionExecution
+	for _, execution := range running {
+		if wf := execution.GetWorkflowExecution(); wf != nil {
+			runningWorkflows = append(runningWorkflows, wf)
+		} else {
+			runningActions = append(runningActions, execution)
+		}
+	}
 	if action.NeedTerminate {
 		result.terminateWorkflows = runningWorkflows
+		result.terminateActions = runningActions
 	} else if action.NeedCancel {
 		result.cancelWorkflows = runningWorkflows
+		result.cancelActions = runningActions
 	}
 
 	return
@@ -649,22 +664,26 @@ func (h *InvokerProcessBufferTaskHandler) startWorkflowDeadline(
 	scheduler *Scheduler,
 	start *schedulespb.BufferedStart,
 ) time.Time {
-	var timeout time.Duration
+	return startDeadline(ctx.Now(scheduler), scheduler, start, h.config.Tweakables(scheduler.Namespace))
+}
 
+// startDeadline returns the latest time at which a buffered start should be started, instead of dropped.
+func startDeadline(
+	now time.Time,
+	scheduler *Scheduler,
+	start *schedulespb.BufferedStart,
+	tweakables Tweakables,
+) time.Time {
 	if start.Manual {
 		// For manual starts, use a default value in the future, as the catchup window
 		// doesn't apply. Manual starts may only time out through max attempt count,
 		// not deadline.
-		return ctx.Now(scheduler).Add(time.Hour)
+		return now.Add(time.Hour)
 	}
 
 	// Set request deadline based on the schedule's catchup window, which is the
 	// latest time that it's acceptable to start this workflow.
-	tweakables := h.config.Tweakables(scheduler.Namespace)
-	timeout = catchupWindow(scheduler, tweakables)
-
-	timeout = max(timeout, startWorkflowMinDeadline)
-
+	timeout := max(catchupWindow(scheduler, tweakables), startWorkflowMinDeadline)
 	return start.ActualTime.AsTime().Add(timeout)
 }
 

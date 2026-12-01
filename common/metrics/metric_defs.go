@@ -632,6 +632,7 @@ const (
 const (
 	ScheduleActionTypeTag                = "schedule_action"
 	ScheduleActionStartWorkflow          = "start_workflow"
+	ScheduleActionStartActivity          = "start_activity"
 	ScheduleBackendTag                   = "scheduler_backend"
 	ScheduleBackendChasm                 = "chasm"
 	ScheduleBackendLegacy                = "legacy"
