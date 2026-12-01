@@ -472,9 +472,12 @@ func TestStartNexusOperation_SystemNexusEndpointPayloadMetadataFlag(t *testing.T
 	nexusHandler, err := registry.NewHandler()
 	require.NoError(t, err)
 
+	namespaceRegistry := namespace.NewMockRegistry(gomock.NewController(t))
+	namespaceRegistry.EXPECT().GetNamespaceByID(gomock.Any()).Return(tests.LocalNamespaceEntry, nil).AnyTimes()
 	h := Handler{
-		logger:       log.NewNoopLogger(),
-		nexusHandler: nexusHandler,
+		logger:            log.NewNoopLogger(),
+		nexusHandler:      nexusHandler,
+		namespaceRegistry: namespaceRegistry,
 	}
 
 	testCases := []struct {
@@ -513,9 +516,12 @@ func TestStartNexusOperation_SystemNexusEndpointRejectsNonProtoResponse(t *testi
 	nexusHandler, err := registry.NewHandler()
 	require.NoError(t, err)
 
+	namespaceRegistry := namespace.NewMockRegistry(gomock.NewController(t))
+	namespaceRegistry.EXPECT().GetNamespaceByID(gomock.Any()).Return(tests.LocalNamespaceEntry, nil).AnyTimes()
 	h := Handler{
-		logger:       log.NewNoopLogger(),
-		nexusHandler: nexusHandler,
+		logger:            log.NewNoopLogger(),
+		nexusHandler:      nexusHandler,
+		namespaceRegistry: namespaceRegistry,
 	}
 
 	// TestOperationStringOutput returns a string, which the data converter encodes as JSON
