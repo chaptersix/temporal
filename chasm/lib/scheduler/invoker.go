@@ -135,7 +135,9 @@ func (i *Invoker) recordProcessBufferResult(ctx chasm.MutableContext, result *pr
 	i.LastProcessedTime = timestamppb.New(ctx.Now(i))
 
 	// Activity actions are started, canceled and terminated through Nexus operations rather than by the Execute task.
-	i.requestCancelNexusActions(ctx, result.cancelActions)
+	if err := i.requestCancelNexusActions(ctx, result.cancelActions); err != nil {
+		return err
+	}
 	if err := i.requestTerminateNexusActions(ctx, result.terminateActions); err != nil {
 		return err
 	}

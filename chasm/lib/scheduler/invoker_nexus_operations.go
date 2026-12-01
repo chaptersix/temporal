@@ -26,22 +26,22 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
-// Activity actions are started and terminated through the activity library's internal ActivityService operations on
+// Activity actions are started, canceled and terminated through the activity library's internal ActivityService operations on
 // the __temporal_system Nexus endpoint, which only server components can call. Each operation is tracked by an
 // Operation child of the Invoker, which implements nexusoperation.OperationStore to apply operation outcomes to the
 // scheduler's start and completion bookkeeping:
 //
 //   - A start operation is keyed by its BufferedStart's request ID, which is also the operation's request ID and
-//     therefore the activity start's request ID. It completes when the activity closes, and canceling it requests
-//     cancellation of the activity.
-//   - A terminate operation is keyed by terminateOperationKeyPrefix and the run ID of the activity it terminates, which
-//     is recorded in the operation's parent data.
+//     therefore the activity start's request ID. It completes when the activity closes.
+//   - A cancel or terminate operation is keyed by cancelOperationKeyPrefix or terminateOperationKeyPrefix and the run
+//     ID of the activity it targets, which is recorded in the operation's parent data. Both complete synchronously.
 
 var _ nexusoperation.OperationStore = (*Invoker)(nil)
 
 const (
 	activityCancelRequestIDPrefix    = "schedule-cancel-"
 	activityTerminateRequestIDPrefix = "schedule-terminate-"
+	cancelOperationKeyPrefix         = "cancel/"
 	terminateOperationKeyPrefix      = "terminate/"
 )
 
@@ -81,6 +81,22 @@ func isTerminateOperation(op *nexusoperation.Operation) bool {
 	return op.GetOperation() == activity.InternalNexusService.TerminateActivityExecution.Name()
 }
 
+func isCancelOperation(op *nexusoperation.Operation) bool {
+	return op.GetOperation() == activity.InternalNexusService.RequestCancelActivityExecution.Name()
+}
+
+// isTargetOperation reports whether op cancels or terminates a running action, rather than starting one.
+func isTargetOperation(op *nexusoperation.Operation) bool {
+	return isCancelOperation(op) || isTerminateOperation(op)
+}
+
+func targetOperationKey(op *nexusoperation.Operation, target *schedulespb.ActionExecution) string {
+	if isCancelOperation(op) {
+		return cancelOperationKeyPrefix + actionRunID(target)
+	}
+	return terminateOperationKeyPrefix + actionRunID(target)
+}
+
 // dispatchNexusStarts creates a start Operation for each Activity start that is ready for execution and not yet
 // dispatched. The Operation's invocation task performs the start, retrying until the start's catchup deadline, after
 // which the start is dropped.
@@ -112,56 +128,47 @@ func (i *Invoker) dispatchNexusStarts(ctx chasm.MutableContext) error {
 	return nil
 }
 
-// requestCancelNexusActions requests cancellation of the start Operations of the given running actions. Cancellation
-// is delivered to the activity through the operation's Cancel handler; the action completes once the activity closes.
-func (i *Invoker) requestCancelNexusActions(ctx chasm.MutableContext, targets []*schedulespb.ActionExecution) {
-	for _, target := range targets {
-		requestID := i.requestIDForRun(actionRunID(target))
-		field, ok := i.Operations[requestID]
-		if !ok {
-			continue
-		}
-		err := field.Get(ctx).RequestCancel(ctx, &nexusoperationpb.CancellationState{
-			RequestId: activityCancelRequestIDPrefix + requestID,
-		})
-		if err != nil {
-			ctx.Logger().Warn("failed to request activity cancellation", tag.RequestID(requestID), tag.Error(err))
-		}
-	}
+// requestCancelNexusActions creates a cancel Operation for each of the given running actions. The action completes
+// when the activity closes, as reported to its start Operation.
+func (i *Invoker) requestCancelNexusActions(ctx chasm.MutableContext, targets []*schedulespb.ActionExecution) error {
+	return i.addTargetOperations(ctx, targets, activity.InternalNexusService.RequestCancelActivityExecution.Name(),
+		cancelOperationKeyPrefix, activityCancelRequestIDPrefix)
 }
 
 // requestTerminateNexusActions creates a terminate Operation for each of the given running actions. The action
 // completes when the activity closes, as reported to its start Operation.
 func (i *Invoker) requestTerminateNexusActions(ctx chasm.MutableContext, targets []*schedulespb.ActionExecution) error {
+	return i.addTargetOperations(ctx, targets, activity.InternalNexusService.TerminateActivityExecution.Name(),
+		terminateOperationKeyPrefix, activityTerminateRequestIDPrefix)
+}
+
+// addTargetOperations creates an Operation for each target that doesn't already have one pending. The request ID is
+// stable per run, so a repeated request is idempotent.
+func (i *Invoker) addTargetOperations(
+	ctx chasm.MutableContext,
+	targets []*schedulespb.ActionExecution,
+	operation string,
+	keyPrefix string,
+	requestIDPrefix string,
+) error {
 	now := ctx.Now(i)
 	for _, target := range targets {
 		runID := actionRunID(target)
-		key := terminateOperationKeyPrefix + runID
+		key := keyPrefix + runID
 		if _, ok := i.Operations[key]; ok {
 			continue
 		}
 		parentData, err := anypb.New(target)
 		if err != nil {
-			return serviceerror.NewInternalf("failed to encode terminate target: %v", err)
+			return serviceerror.NewInternalf("failed to encode %s target: %v", operation, err)
 		}
-		op, err := newInternalActivityOperation(
-			ctx, now, activity.InternalNexusService.TerminateActivityExecution.Name(),
-			activityTerminateRequestIDPrefix+runID, 0, parentData)
+		op, err := newInternalActivityOperation(ctx, now, operation, requestIDPrefix+runID, 0, parentData)
 		if err != nil {
 			return err
 		}
 		i.addOperation(ctx, key, op)
 	}
 	return nil
-}
-
-func (i *Invoker) requestIDForRun(runID string) string {
-	for _, start := range i.GetBufferedStarts() {
-		if startRunID(start) == runID {
-			return start.GetRequestId()
-		}
-	}
-	return ""
 }
 
 func (i *Invoker) bufferedStartForRequest(requestID string) *schedulespb.BufferedStart {
@@ -177,20 +184,32 @@ func (i *Invoker) bufferedStartForRequest(requestID string) *schedulespb.Buffere
 func (i *Invoker) NexusOperationInvocationData(ctx chasm.Context, op *nexusoperation.Operation) (nexusoperation.InvocationData, error) {
 	scheduler := i.Scheduler.Get(ctx)
 	var request proto.Message
-	if isTerminateOperation(op) {
+	if isTargetOperation(op) {
 		target := &schedulespb.ActionExecution{}
 		if err := op.GetParentData().UnmarshalTo(target); err != nil {
-			return nexusoperation.InvocationData{}, serviceerror.NewInternalf("failed to decode terminate target: %v", err)
+			return nexusoperation.InvocationData{}, serviceerror.NewInternalf("failed to decode operation target: %v", err)
 		}
 		// Namespace fields and the request ID are populated by the operation processor from the operation context.
-		request = &activitypb.TerminateActivityExecutionRequest{
-			FrontendRequest: &workflowservice.TerminateActivityExecutionRequest{
-				ActivityId: actionExecutionID(target),
-				// Target the recorded run, so a delayed terminate can't affect a newer run that reuses the activity ID.
-				RunId:    actionRunID(target),
-				Identity: scheduler.identity(),
-				Reason:   "terminated by schedule overlap policy",
-			},
+		// Both requests target the recorded run, so a delayed request can't affect a newer run that reuses the
+		// activity ID.
+		if isCancelOperation(op) {
+			request = &activitypb.RequestCancelActivityExecutionRequest{
+				FrontendRequest: &workflowservice.RequestCancelActivityExecutionRequest{
+					ActivityId: actionExecutionID(target),
+					RunId:      actionRunID(target),
+					Identity:   scheduler.identity(),
+					Reason:     "canceled by schedule overlap policy",
+				},
+			}
+		} else {
+			request = &activitypb.TerminateActivityExecutionRequest{
+				FrontendRequest: &workflowservice.TerminateActivityExecutionRequest{
+					ActivityId: actionExecutionID(target),
+					RunId:      actionRunID(target),
+					Identity:   scheduler.identity(),
+					Reason:     "terminated by schedule overlap policy",
+				},
+			}
 		}
 	} else {
 		start := i.bufferedStartForRequest(op.GetRequestId())
@@ -227,8 +246,8 @@ func (i *Invoker) OnNexusOperationStarted(
 	}); err != nil {
 		return err
 	}
-	if isTerminateOperation(op) {
-		return serviceerror.NewInternal("TerminateActivityExecution operation started asynchronously")
+	if isTargetOperation(op) {
+		return serviceerror.NewInternalf("%s operation started asynchronously", op.GetOperation())
 	}
 
 	start := i.bufferedStartForRequest(op.GetRequestId())
@@ -283,8 +302,8 @@ func (i *Invoker) OnNexusOperationCompleted(
 	if err := nexusoperation.TransitionSucceeded.Apply(op, ctx, nexusoperation.EventSucceeded{Result: result}); err != nil {
 		return err
 	}
-	if isTerminateOperation(op) {
-		return i.completeTerminate(ctx, op, nil)
+	if isTargetOperation(op) {
+		return i.completeTargetOperation(ctx, op, nil)
 	}
 	return i.completeNexusAction(ctx, op, &persistencespb.ChasmNexusCompletion{
 		Outcome: &persistencespb.ChasmNexusCompletion_Success{Success: result},
@@ -324,15 +343,15 @@ func (i *Invoker) OnNexusOperationTimedOut(
 }
 
 // onNexusOperationUnsuccessful handles an operation that failed, was canceled, or timed out. For a started start
-// operation, that's the activity's outcome. Otherwise, the start or terminate request itself failed.
+// operation, that's the activity's outcome. Otherwise, the start, cancel or terminate request itself failed.
 func (i *Invoker) onNexusOperationUnsuccessful(
 	ctx chasm.MutableContext,
 	op *nexusoperation.Operation,
 	started bool,
 	cause *failurepb.Failure,
 ) error {
-	if isTerminateOperation(op) {
-		return i.completeTerminate(ctx, op, cause)
+	if isTargetOperation(op) {
+		return i.completeTargetOperation(ctx, op, cause)
 	}
 	if !started {
 		return i.failNexusStart(ctx, op, cause)
@@ -342,14 +361,13 @@ func (i *Invoker) onNexusOperationUnsuccessful(
 	})
 }
 
-func (i *Invoker) OnNexusOperationCancellationCompleted(ctx chasm.MutableContext, op *nexusoperation.Operation) error {
-	// The action itself completes when the activity closes and its completion callback arrives.
-	i.getOrCreateEventLog(ctx).LogEvent(ctx, fmt.Sprintf("activity cancellation delivered: %s", op.GetRequestId()))
+// The scheduler never cancels its Operations; activities are canceled with the RequestCancelActivityExecution
+// operation instead.
+func (i *Invoker) OnNexusOperationCancellationCompleted(chasm.MutableContext, *nexusoperation.Operation) error {
 	return nil
 }
 
-func (i *Invoker) OnNexusOperationCancellationFailed(ctx chasm.MutableContext, op *nexusoperation.Operation, cause *failurepb.Failure) error {
-	i.getOrCreateEventLog(ctx).LogEvent(ctx, fmt.Sprintf("activity cancellation failed: %s: %s", op.GetRequestId(), cause.GetMessage()))
+func (i *Invoker) OnNexusOperationCancellationFailed(chasm.MutableContext, *nexusoperation.Operation, *failurepb.Failure) error {
 	return nil
 }
 
@@ -390,23 +408,27 @@ func (i *Invoker) failNexusStart(ctx chasm.MutableContext, op *nexusoperation.Op
 	return nil
 }
 
-// completeTerminate drops a finished terminate Operation. A non-nil cause means the terminate request failed, e.g.
-// because the activity already closed.
-func (i *Invoker) completeTerminate(ctx chasm.MutableContext, op *nexusoperation.Operation, cause *failurepb.Failure) error {
+// completeTargetOperation drops a finished cancel or terminate Operation. A non-nil cause means the request failed,
+// e.g. because the activity already closed.
+func (i *Invoker) completeTargetOperation(ctx chasm.MutableContext, op *nexusoperation.Operation, cause *failurepb.Failure) error {
 	target := &schedulespb.ActionExecution{}
 	if err := op.GetParentData().UnmarshalTo(target); err != nil {
-		return serviceerror.NewInternalf("failed to decode terminate target: %v", err)
+		return serviceerror.NewInternalf("failed to decode operation target: %v", err)
 	}
-	delete(i.Operations, terminateOperationKeyPrefix+actionRunID(target))
+	delete(i.Operations, targetOperationKey(op, target))
+	verb, errorsMetric := "terminate", metrics.ScheduleTerminateWorkflowErrors
+	if isCancelOperation(op) {
+		verb, errorsMetric = "cancel", metrics.ScheduleCancelWorkflowErrors
+	}
 	if cause == nil {
-		i.getOrCreateEventLog(ctx).LogEvent(ctx, fmt.Sprintf("terminated activity: %s", actionExecutionID(target)))
+		i.getOrCreateEventLog(ctx).LogEvent(ctx, fmt.Sprintf("requested %s of activity: %s", verb, actionExecutionID(target)))
 		return nil
 	}
 	scheduler := i.Scheduler.Get(ctx)
-	ctx.Logger().Info("failed to terminate scheduled activity",
+	ctx.Logger().Info(fmt.Sprintf("failed to %s scheduled activity", verb),
 		tag.ActivityID(actionExecutionID(target)), tag.ScheduleID(scheduler.ScheduleId), tag.NewStringTag("failure", cause.GetMessage()))
 	newTaggedMetricsHandler(ctx.MetricsHandler(), scheduler).
 		WithTags(metrics.StringTag(metrics.ScheduleActionTypeTag, metrics.ScheduleActionStartActivity)).
-		Counter(metrics.ScheduleTerminateWorkflowErrors.Name()).Record(1)
+		Counter(errorsMetric.Name()).Record(1)
 	return nil
 }

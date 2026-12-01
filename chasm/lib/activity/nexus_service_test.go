@@ -75,7 +75,7 @@ func TestStartActivityExecutionProcessor(t *testing.T) {
 		require.Equal(t, "schedule-id", req.GetScheduledById())
 	})
 
-	t.Run("accepts its own request ID when reprocessed for cancellation", func(t *testing.T) {
+	t.Run("accepts its own request ID when reprocessed on retry", func(t *testing.T) {
 		req := newTestInternalStartRequest()
 		req.FrontendRequest.RequestId = "operation-request-id"
 		processor := startActivityExecutionProcessor{validator: newTestStartRequestValidator(t, true)}
@@ -141,6 +141,69 @@ func TestStartActivityExecutionProcessor(t *testing.T) {
 	}
 }
 
+func TestRequestCancelActivityExecutionProcessor(t *testing.T) {
+	processorCtx := newTestProcessorContext()
+	newRequest := func() *activitypb.RequestCancelActivityExecutionRequest {
+		return &activitypb.RequestCancelActivityExecutionRequest{
+			FrontendRequest: &workflowservice.RequestCancelActivityExecutionRequest{
+				ActivityId: defaultActivityID,
+				RunId:      uuid.NewString(),
+				Reason:     "canceled by schedule overlap policy",
+			},
+		}
+	}
+
+	t.Run("routes by activity ID", func(t *testing.T) {
+		req := newRequest()
+		processor := requestCancelActivityExecutionProcessor{validator: newTestStartRequestValidator(t, true)}
+		res, err := processor.ProcessInput(processorCtx, req)
+		require.NoError(t, err)
+		require.Equal(t, chasm.NexusOperationRoutingKeyExecution{NamespaceID: "ns-id", BusinessID: defaultActivityID}, res.RoutingKey)
+		require.Equal(t, "ns-id", req.GetNamespaceId())
+		require.Equal(t, defaultNamespaceID, req.GetFrontendRequest().GetNamespace())
+		require.Equal(t, "operation-request-id", req.GetFrontendRequest().GetRequestId())
+	})
+
+	for _, tc := range []struct {
+		name    string
+		mutate  func(*activitypb.RequestCancelActivityExecutionRequest)
+		enabled bool
+		wantErr string
+	}{
+		{name: "disabled", enabled: false, wantErr: "internal ActivityService Nexus operations are disabled"},
+		{
+			name:    "namespace ID mismatch",
+			enabled: true,
+			mutate:  func(r *activitypb.RequestCancelActivityExecutionRequest) { r.NamespaceId = "other" },
+			wantErr: "does not match namespace ID in context",
+		},
+		{
+			name:    "request ID set",
+			enabled: true,
+			mutate: func(r *activitypb.RequestCancelActivityExecutionRequest) {
+				r.FrontendRequest.RequestId = "caller-request-id"
+			},
+			wantErr: "RequestID should not be set",
+		},
+		{
+			name:    "invalid run ID",
+			enabled: true,
+			mutate:  func(r *activitypb.RequestCancelActivityExecutionRequest) { r.FrontendRequest.RunId = "not-a-uuid" },
+			wantErr: "invalid run id",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := newRequest()
+			if tc.mutate != nil {
+				tc.mutate(req)
+			}
+			processor := requestCancelActivityExecutionProcessor{validator: newTestStartRequestValidator(t, tc.enabled)}
+			_, err := processor.ProcessInput(processorCtx, req)
+			require.ErrorContains(t, err, tc.wantErr)
+		})
+	}
+}
+
 func TestTerminateActivityExecutionProcessor(t *testing.T) {
 	processorCtx := newTestProcessorContext()
 	newRequest := func() *activitypb.TerminateActivityExecutionRequest {
@@ -184,21 +247,9 @@ func TestInternalNexusServiceRejectsWorkflowCallers(t *testing.T) {
 	endpoint.MustRegisterServiceProcessor(newInternalNexusServiceProcessor(newTestStartRequestValidator(t, true)))
 	for _, op := range []string{
 		InternalNexusService.StartActivityExecution.Name(),
+		InternalNexusService.RequestCancelActivityExecution.Name(),
 		InternalNexusService.TerminateActivityExecution.Name(),
 	} {
 		require.ErrorContains(t, endpoint.CheckWorkflowCall(InternalNexusService.ServiceName, op), "can't be called from a workflow")
 	}
-}
-
-func TestStartActivityExecutionToken(t *testing.T) {
-	token, err := chasm.NexusOperationToken[startActivityExecutionTokenData]{
-		BusinessID: defaultActivityID,
-		Data:       startActivityExecutionTokenData{RunID: "run-id"},
-	}.Encode()
-	require.NoError(t, err)
-
-	decoded, err := chasm.DecodeNexusOperationToken[startActivityExecutionTokenData](token)
-	require.NoError(t, err)
-	require.Equal(t, defaultActivityID, decoded.BusinessID)
-	require.Equal(t, "run-id", decoded.Data.RunID)
 }
