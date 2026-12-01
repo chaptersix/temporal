@@ -366,7 +366,33 @@ func (h *frontendHandler) RequestCancelActivityExecution(
 func (h *frontendHandler) validateAndPopulateStartRequest(
 	ctx context.Context,
 	req *workflowservice.StartActivityExecutionRequest,
-	namespaceID namespace.ID,
+	_ namespace.ID,
+) (*workflowservice.StartActivityExecutionRequest, error) {
+	return startRequestValidator{
+		callbackValidator: h.callbackValidator,
+		linkValidator:     h.linkValidator,
+		config:            h.config,
+		logger:            h.logger,
+		saMapperProvider:  h.saMapperProvider,
+		saValidator:       h.saValidator,
+	}.validateAndPopulate(ctx, req)
+}
+
+// startRequestValidator validates and normalizes StartActivityExecution requests. It is shared by the frontend
+// handler and the ActivityService.StartActivityExecution system Nexus operation's processor.
+type startRequestValidator struct {
+	callbackValidator callbacks.Validator
+	linkValidator     commonlinks.Validator
+	config            *Config
+	logger            log.Logger
+	saMapperProvider  searchattribute.MapperProvider
+	saValidator       *searchattribute.Validator
+}
+
+// validateAndPopulate returns a validated, normalized clone of req.
+func (h startRequestValidator) validateAndPopulate(
+	ctx context.Context,
+	req *workflowservice.StartActivityExecutionRequest,
 ) (*workflowservice.StartActivityExecutionRequest, error) {
 	// Since validation mutates the request, clone it first so that retries use the original
 	// request. However if the client did not set a request ID then set that before cloning so that

@@ -1,9 +1,14 @@
 package activity
 
 import (
+	"github.com/nexus-rpc/sdk-go/nexus"
 	enumspb "go.temporal.io/api/enums/v1"
 	"go.temporal.io/server/chasm"
 	"go.temporal.io/server/chasm/lib/activity/gen/activitypb/v1"
+	"go.temporal.io/server/common/callbacks"
+	commonlinks "go.temporal.io/server/common/links"
+	"go.temporal.io/server/common/log"
+	"go.temporal.io/server/common/searchattribute"
 	"google.golang.org/grpc"
 )
 
@@ -90,6 +95,7 @@ type library struct {
 	scheduleToCloseTimeoutTaskHandler *scheduleToCloseTimeoutTaskHandler
 	startToCloseTimeoutTaskHandler    *startToCloseTimeoutTaskHandler
 	heartbeatTimeoutTaskHandler       *heartbeatTimeoutTaskHandler
+	startRequestValidator             startRequestValidator
 }
 
 func newLibrary(
@@ -101,6 +107,11 @@ func newLibrary(
 	startToCloseTimeoutTaskHandler *startToCloseTimeoutTaskHandler,
 	heartbeatTimeoutTaskHandler *heartbeatTimeoutTaskHandler,
 	config *Config,
+	logger log.Logger,
+	callbackValidator callbacks.Validator,
+	linkValidator commonlinks.Validator,
+	saMapperProvider searchattribute.MapperProvider,
+	saValidator *searchattribute.Validator,
 ) *library {
 	return &library{
 		componentOnlyLibrary:              *newComponentOnlyLibrary(config),
@@ -111,7 +122,29 @@ func newLibrary(
 		scheduleToCloseTimeoutTaskHandler: scheduleToCloseTimeoutTaskHandler,
 		startToCloseTimeoutTaskHandler:    startToCloseTimeoutTaskHandler,
 		heartbeatTimeoutTaskHandler:       heartbeatTimeoutTaskHandler,
+		startRequestValidator: startRequestValidator{
+			callbackValidator: callbackValidator,
+			linkValidator:     linkValidator,
+			config:            config,
+			logger:            logger,
+			saMapperProvider:  saMapperProvider,
+			saValidator:       saValidator,
+		},
 	}
+}
+
+func (l *library) NexusServices() []*nexus.Service {
+	if l.handler == nil {
+		return nil
+	}
+	return []*nexus.Service{newInternalNexusService(l.handler)}
+}
+
+func (l *library) NexusServiceProcessors() []*chasm.NexusServiceProcessor {
+	if l.config == nil {
+		return nil
+	}
+	return []*chasm.NexusServiceProcessor{newInternalNexusServiceProcessor(l.startRequestValidator)}
 }
 
 func (l *library) RegisterServices(server *grpc.Server) {

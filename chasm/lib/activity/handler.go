@@ -103,6 +103,8 @@ func (h *handler) StartActivityExecution(ctx context.Context, req *activitypb.St
 		if err != nil {
 			return nil, err
 		}
+		newActivity.ScheduledById = req.GetScheduledById()
+		newActivity.ScheduledStartTime = req.GetScheduledStartTime()
 		eagerTaskData = newEagerTaskData
 		return newActivity, nil
 	}

@@ -169,6 +169,11 @@ message ActivityState {
 
   // Metadata about attached completion callbacks.
   temporal.server.chasm.lib.callbacks.proto.v1.CallbackMetadata callback_metadata = 25;
+
+  // Set when a schedule started the activity: the schedule's ID and the action's nominal time. Reported as the
+  // TemporalScheduledById and TemporalScheduledStartTime search attributes.
+  string scheduled_by_id = 26;
+  google.protobuf.Timestamp scheduled_start_time = 27;
 }
 
 message ActivityCancelState {
