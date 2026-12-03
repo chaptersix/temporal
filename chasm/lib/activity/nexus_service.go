@@ -66,6 +66,8 @@ func (o *startActivityExecutionOperation) Start(
 	if err != nil {
 		return nil, err
 	}
+	// A retried start with the same request ID returns the existing activity; report which happened.
+	commonnexus.SetSystemStartCreated(ctx, resp.GetFrontendResponse().GetStarted())
 	runID := resp.GetFrontendResponse().GetRunId()
 	nexus.AddHandlerLinks(ctx, commonnexus.ConvertLinkActivityToNexusLink(&commonpb.Link_Activity{
 		Namespace:  frontendReq.GetNamespace(),

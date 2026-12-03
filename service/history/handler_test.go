@@ -503,6 +503,50 @@ func TestStartNexusOperation_SystemNexusEndpointPayloadMetadataFlag(t *testing.T
 			value, ok := result.GetMetadata()[commonnexus.SystemPayloadMetadataKey]
 			require.True(t, ok, "expected %s metadata flag to be set", commonnexus.SystemPayloadMetadataKey)
 			require.Equal(t, "true", string(value))
+			// The operation doesn't report whether it created an execution.
+			require.False(t, resp.GetCreated())
+		})
+	}
+}
+
+// reportingStartOperation is an async operation that reports whether its start created an execution.
+type reportingStartOperation struct {
+	nexus.UnimplementedOperation[string, string]
+}
+
+func (reportingStartOperation) Name() string { return "ReportingStart" }
+
+func (reportingStartOperation) Start(ctx context.Context, input string, _ nexus.StartOperationOptions) (nexus.HandlerStartOperationResult[string], error) {
+	commonnexus.SetSystemStartCreated(ctx, input == "new")
+	return &nexus.HandlerStartOperationResultAsync{OperationToken: "token"}, nil
+}
+
+func TestStartNexusOperation_SystemNexusEndpointReportsCreated(t *testing.T) {
+	svc := nexus.NewService("ReportingService")
+	svc.MustRegister(&reportingStartOperation{})
+	registry := nexus.NewServiceRegistry()
+	registry.MustRegister(svc)
+	nexusHandler, err := registry.NewHandler()
+	require.NoError(t, err)
+
+	h := Handler{
+		logger:       log.NewNoopLogger(),
+		nexusHandler: nexusHandler,
+	}
+
+	for input, wantCreated := range map[string]bool{"new": true, "existing": false} {
+		t.Run(input, func(t *testing.T) {
+			resp, err := h.StartNexusOperation(context.Background(), &historyservice.StartNexusOperationRequest{
+				Request: &nexuspb.StartOperationRequest{
+					Service:   "ReportingService",
+					Operation: "ReportingStart",
+					RequestId: "test-request-id",
+					Payload:   payload.EncodeString(input),
+				},
+			})
+			require.NoError(t, err)
+			require.Equal(t, "token", resp.GetResponse().GetAsyncSuccess().GetOperationToken())
+			require.Equal(t, wantCreated, resp.GetCreated())
 		})
 	}
 }
