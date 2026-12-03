@@ -2,6 +2,7 @@ syntax = "proto3";
 
 package temporal.server.chasm.lib.activity.proto.v1;
 
+import "google/protobuf/timestamp.proto";
 import "temporal/api/workflowservice/v1/request_response.proto";
 
 option go_package = "go.temporal.io/server/chasm/lib/activity/gen/activitypb;activitypb";
@@ -10,6 +11,12 @@ message StartActivityExecutionRequest {
   string namespace_id = 1;
 
   temporal.api.workflowservice.v1.StartActivityExecutionRequest frontend_request = 2;
+
+  // Set by the frontend when a schedule starts the activity: the schedule's ID and the action's nominal time. The
+  // frontend takes them from the reserved TemporalScheduledById and TemporalScheduledStartTime search attributes,
+  // which it only accepts from internal callers.
+  string scheduled_by_id = 3;
+  google.protobuf.Timestamp scheduled_start_time = 4;
 }
 
 message StartActivityExecutionResponse {

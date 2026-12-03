@@ -2,6 +2,7 @@ package activity
 
 import (
 	"context"
+	"time"
 
 	"github.com/google/uuid"
 	apiactivitypb "go.temporal.io/api/activity/v1" //nolint:importas
@@ -12,12 +13,15 @@ import (
 	"go.temporal.io/server/chasm"
 	"go.temporal.io/server/chasm/lib/activity/gen/activitypb/v1"
 	"go.temporal.io/server/common"
+	"go.temporal.io/server/common/authorization"
 	"go.temporal.io/server/common/callbacks"
+	"go.temporal.io/server/common/headers"
 	commonlinks "go.temporal.io/server/common/links"
 	"go.temporal.io/server/common/log"
 	"go.temporal.io/server/common/metrics"
 	"go.temporal.io/server/common/namespace"
 	"go.temporal.io/server/common/searchattribute"
+	"go.temporal.io/server/common/searchattribute/sadefs"
 	"google.golang.org/protobuf/types/known/durationpb"
 	"google.golang.org/protobuf/types/known/emptypb"
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -109,10 +113,16 @@ func (h *frontendHandler) StartActivityExecution(ctx context.Context, req *workf
 	if err != nil {
 		return nil, err
 	}
+	scheduledByID, scheduledStartTime, err := takeScheduledSearchAttributes(ctx, modifiedReq)
+	if err != nil {
+		return nil, err
+	}
 
 	resp, err := h.client.StartActivityExecution(ctx, &activitypb.StartActivityExecutionRequest{
-		NamespaceId:     namespaceID.String(),
-		FrontendRequest: modifiedReq,
+		NamespaceId:        namespaceID.String(),
+		FrontendRequest:    modifiedReq,
+		ScheduledById:      scheduledByID,
+		ScheduledStartTime: scheduledStartTime,
 	})
 
 	return resp.GetFrontendResponse(), err
@@ -361,6 +371,52 @@ func (h *frontendHandler) RequestCancelActivityExecution(
 	}
 
 	return &workflowservice.RequestCancelActivityExecutionResponse{}, nil
+}
+
+// takeScheduledSearchAttributes removes the reserved TemporalScheduledById and TemporalScheduledStartTime search
+// attributes that a schedule sets on its start request, and returns their values. CHASM executions can't store
+// reserved search attributes, so the activity keeps them as state and reports them itself. They're only accepted from
+// internal callers, as for time skipping state propagation (see service/frontend/validators.go). From other callers
+// they're left in place, and the start is rejected for using reserved search attributes. req must be the validated
+// clone, so that interceptors still see the attributes on the original request.
+func takeScheduledSearchAttributes(
+	ctx context.Context,
+	req *workflowservice.StartActivityExecutionRequest,
+) (string, *timestamppb.Timestamp, error) {
+	fields := req.GetSearchAttributes().GetIndexedFields()
+	idPayload, hasID := fields[sadefs.TemporalScheduledById]
+	timePayload, hasTime := fields[sadefs.TemporalScheduledStartTime]
+	if !hasID && !hasTime {
+		return "", nil, nil
+	}
+	if principal := headers.GetPrincipal(ctx); principal != nil &&
+		(principal.GetType() != authorization.InternalPrincipalType ||
+			principal.GetName() != authorization.InternalPrincipalName) {
+		return "", nil, nil
+	}
+	if !hasID || !hasTime {
+		return "", nil, serviceerror.NewInvalidArgumentf("%s and %s must be set together",
+			sadefs.TemporalScheduledById, sadefs.TemporalScheduledStartTime)
+	}
+	id, err := sadefs.DecodeValue(idPayload, enumspb.INDEXED_VALUE_TYPE_KEYWORD, false)
+	if err != nil {
+		return "", nil, serviceerror.NewInvalidArgumentf("invalid %s: %v", sadefs.TemporalScheduledById, err)
+	}
+	startTime, err := sadefs.DecodeValue(timePayload, enumspb.INDEXED_VALUE_TYPE_DATETIME, false)
+	if err != nil {
+		return "", nil, serviceerror.NewInvalidArgumentf("invalid %s: %v", sadefs.TemporalScheduledStartTime, err)
+	}
+	idStr, ok := id.(string)
+	if !ok || idStr == "" {
+		return "", nil, serviceerror.NewInvalidArgumentf("invalid %s", sadefs.TemporalScheduledById)
+	}
+	startTimeValue, ok := startTime.(time.Time)
+	if !ok {
+		return "", nil, serviceerror.NewInvalidArgumentf("invalid %s", sadefs.TemporalScheduledStartTime)
+	}
+	delete(fields, sadefs.TemporalScheduledById)
+	delete(fields, sadefs.TemporalScheduledStartTime)
+	return idStr, timestamppb.New(startTimeValue), nil
 }
 
 func (h *frontendHandler) validateAndPopulateStartRequest(
