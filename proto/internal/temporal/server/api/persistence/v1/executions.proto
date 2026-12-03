@@ -637,6 +637,10 @@ message WorkerCommandsTask {
 
 message NexusInvocationTaskInfo {
   int32 attempt = 1;
+  // Service and operation of the invoked Nexus operation, so task consumers can tell operations apart without
+  // loading the operation's state machine. Empty in tasks written before these fields were added.
+  string service = 2;
+  string operation = 3;
 }
 
 message NexusCancelationTaskInfo {

@@ -131,7 +131,12 @@ func (o Operation) transitionTasks() ([]hsm.Task, error) {
 	case enumsspb.NEXUS_OPERATION_STATE_BACKING_OFF:
 		return []hsm.Task{BackoffTask{deadline: o.NextAttemptScheduleTime.AsTime()}}, nil
 	case enumsspb.NEXUS_OPERATION_STATE_SCHEDULED:
-		return []hsm.Task{InvocationTask{EndpointName: o.Endpoint, Attempt: o.Attempt}}, nil
+		return []hsm.Task{InvocationTask{
+			EndpointName: o.GetEndpoint(),
+			Attempt:      o.GetAttempt(),
+			Service:      o.GetService(),
+			Operation:    o.GetOperation(),
+		}}, nil
 	default:
 		return nil, nil
 	}

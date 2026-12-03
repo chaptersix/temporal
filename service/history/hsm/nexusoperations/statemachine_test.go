@@ -15,6 +15,7 @@ import (
 	"go.temporal.io/server/service/history/hsm"
 	"go.temporal.io/server/service/history/hsm/hsmtest"
 	"go.temporal.io/server/service/history/hsm/nexusoperations"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/durationpb"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
@@ -228,7 +229,10 @@ func TestRegenerateTasks(t *testing.T) {
 			assertTasks: func(t *testing.T, tasks []hsm.Task) {
 				require.Len(t, tasks, 2)
 				require.Equal(t, nexusoperations.TaskTypeInvocation, tasks[0].Type())
-				require.Equal(t, "endpoint", tasks[0].(nexusoperations.InvocationTask).EndpointName)
+				invocation := tasks[0].(nexusoperations.InvocationTask) // nolint:revive
+				require.Equal(t, "endpoint", invocation.EndpointName)
+				require.Equal(t, "service", invocation.Service)
+				require.Equal(t, "operation", invocation.Operation)
 				require.Equal(t, nexusoperations.TaskTypeScheduleToCloseTimeout, tasks[1].Type())
 			},
 		},
@@ -948,4 +952,28 @@ func TestCancelationCompareState(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestInvocationTaskSerializer(t *testing.T) {
+	serializer := nexusoperations.InvocationTaskSerializer{}
+	task := nexusoperations.InvocationTask{
+		EndpointName: "endpoint",
+		Attempt:      3,
+		Service:      "service",
+		Operation:    "operation",
+	}
+
+	data, err := serializer.Serialize(task)
+	require.NoError(t, err)
+	deserialized, err := serializer.Deserialize(data, hsm.TaskAttributes{Destination: "endpoint"})
+	require.NoError(t, err)
+	require.Equal(t, task, deserialized)
+
+	t.Run("task persisted without service and operation", func(t *testing.T) {
+		data, err := proto.Marshal(&persistencespb.NexusInvocationTaskInfo{Attempt: 2})
+		require.NoError(t, err)
+		deserialized, err := serializer.Deserialize(data, hsm.TaskAttributes{Destination: "endpoint"})
+		require.NoError(t, err)
+		require.Equal(t, nexusoperations.InvocationTask{EndpointName: "endpoint", Attempt: 2}, deserialized)
+	})
 }
