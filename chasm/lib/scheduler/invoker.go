@@ -63,6 +63,10 @@ type processBufferResult struct {
 	cancelWorkflows    []*commonpb.WorkflowExecution
 	terminateWorkflows []*commonpb.WorkflowExecution
 
+	// Running executions of non-Workflow actions to cancel or terminate due to overlap policy.
+	cancelActions    []*schedulespb.ActionExecution
+	terminateActions []*schedulespb.ActionExecution
+
 	// discardStarts will be dropped from the Invoker's BufferedStarts without execution.
 	discardStarts []*schedulespb.BufferedStart
 
@@ -121,6 +125,8 @@ func (i *Invoker) recordProcessBufferResult(ctx chasm.MutableContext, result *pr
 	i.BufferedStarts = starts
 	i.CancelWorkflows = append(i.GetCancelWorkflows(), result.cancelWorkflows...)
 	i.TerminateWorkflows = append(i.GetTerminateWorkflows(), result.terminateWorkflows...)
+	i.CancelActions = append(i.GetCancelActions(), result.cancelActions...)
+	i.TerminateActions = append(i.GetTerminateActions(), result.terminateActions...)
 	i.LastProcessedTime = timestamppb.New(ctx.Now(i))
 
 	// Re-arm tasks if this call changed state, or if the LastProcessedTime advance
@@ -141,6 +147,10 @@ type executeResult struct {
 
 	CompletedCancels    []*commonpb.WorkflowExecution
 	CompletedTerminates []*commonpb.WorkflowExecution
+
+	// Non-Workflow executions, e.g. Activities, whose cancel or terminate request was attempted.
+	CompletedActionCancels    []*schedulespb.ActionExecution
+	CompletedActionTerminates []*schedulespb.ActionExecution
 }
 
 // Append combines two executeResults (no deduplication is done).
@@ -151,6 +161,9 @@ func (e *executeResult) Append(o executeResult) executeResult {
 		FailedStarts:        append(e.FailedStarts, o.FailedStarts...),
 		CompletedCancels:    append(e.CompletedCancels, o.CompletedCancels...),
 		CompletedTerminates: append(e.CompletedTerminates, o.CompletedTerminates...),
+
+		CompletedActionCancels:    append(e.CompletedActionCancels, o.CompletedActionCancels...),
+		CompletedActionTerminates: append(e.CompletedActionTerminates, o.CompletedActionTerminates...),
 	}
 }
 
@@ -185,6 +198,14 @@ func (i *Invoker) recordExecuteResult(
 	for _, wf := range result.CompletedTerminates {
 		terminated[wf.RunId] = true
 	}
+	canceledActions := make(map[string]bool)   // run ID -> is present
+	terminatedActions := make(map[string]bool) // run ID -> is present
+	for _, action := range result.CompletedActionCancels {
+		canceledActions[actionRunID(action)] = true
+	}
+	for _, action := range result.CompletedActionTerminates {
+		terminatedActions[actionRunID(action)] = true
+	}
 
 	// Remove failed (non-retryable) starts from the buffer.
 	removedStarts := 0
@@ -211,10 +232,24 @@ func (i *Invoker) recordExecuteResult(
 		}
 		return terminated
 	})
+	i.CancelActions = slices.DeleteFunc(i.GetCancelActions(), func(action *schedulespb.ActionExecution) bool {
+		canceled := canceledActions[actionRunID(action)]
+		if canceled {
+			removedStarts++
+		}
+		return canceled
+	})
+	i.TerminateActions = slices.DeleteFunc(i.GetTerminateActions(), func(action *schedulespb.ActionExecution) bool {
+		terminated := terminatedActions[actionRunID(action)]
+		if terminated {
+			removedStarts++
+		}
+		return terminated
+	})
 
 	// Update BufferedStarts with results, dropping duplicates.
 	for _, start := range i.GetBufferedStarts() {
-		if start.RunId != "" {
+		if startRunID(start) != "" {
 			if _, isDuplicate := completed[start.RequestId]; isDuplicate {
 				droppedDuplicates++
 			}
@@ -229,7 +264,7 @@ func (i *Invoker) recordExecuteResult(
 				removedStarts++
 				continue
 			}
-			start.RunId = completedStart.GetRunId()
+			setStartRunID(start, startRunID(completedStart))
 			start.StartTime = completedStart.GetStartTime()
 			start.HasCallback = true
 		}
@@ -268,7 +303,7 @@ func (i *Invoker) recordExecuteResult(
 func (i *Invoker) runningWorkflowID(requestID string) string {
 	for _, start := range i.GetBufferedStarts() {
 		if start.GetRequestId() == requestID && start.GetCompleted() == nil {
-			return start.GetWorkflowId()
+			return startExecutionID(start)
 		}
 	}
 	return ""
@@ -292,7 +327,7 @@ func (i *Invoker) recordCompletedAction(
 		if start.GetRequestId() == requestID {
 			scheduleTime = start.DesiredTime.AsTime()
 			if !internal.TracksCompletionResult(start.GetOverlapPolicy()) {
-				i.Scheduler.Get(ctx).recordRecentAction(start, completed.GetStatus())
+				i.Scheduler.Get(ctx).recordRecentAction(start, completed)
 				completedUntracked = requestID
 			} else {
 				start.Completed = completed
@@ -341,7 +376,7 @@ func (i *Invoker) hasPendingOrRunningStart() bool {
 	return slices.ContainsFunc(i.GetBufferedStarts(), func(start *schedulespb.BufferedStart) bool {
 		return start.GetCompleted() == nil &&
 			internal.TracksCompletionResult(start.GetOverlapPolicy()) &&
-			(start.GetRunId() != "" || start.GetAttempt() > 0)
+			(startRunID(start) != "" || start.GetAttempt() > 0)
 	})
 }
 
@@ -381,8 +416,7 @@ func (i *Invoker) addTasks(ctx chasm.MutableContext) {
 
 	// Execute drains work that's ready now: pending cancels/terminates, and
 	// starts that are past their backoff.
-	if len(i.GetCancelWorkflows()) > 0 ||
-		len(i.GetTerminateWorkflows()) > 0 ||
+	if i.hasPendingCancelsOrTerminates() ||
 		len(i.getEligibleBufferedStarts()) > 0 {
 		i.getOrCreateEventLog(ctx).LogEvent(ctx, "scheduled executeTask")
 		ctx.AddTask(i, chasm.TaskAttributes{}, &schedulerpb.InvokerExecuteTask{})
@@ -409,7 +443,7 @@ func (i *Invoker) nextBackoffDeadline() time.Time {
 		backoff := start.GetBackoffTime().AsTime()
 		// We only care about starts that are retrying.
 		if start.GetAttempt() <= 0 ||
-			start.GetRunId() != "" ||
+			startRunID(start) != "" ||
 			start.GetCompleted() != nil ||
 			// Backed-off starts will be selected by getEligibleBufferedStarts and kick off
 			// an Execute task, instead.
@@ -424,6 +458,15 @@ func (i *Invoker) nextBackoffDeadline() time.Time {
 	return deadline
 }
 
+// hasPendingCancelsOrTerminates reports whether any running execution is waiting to be canceled or terminated due to
+// overlap policy.
+func (i *Invoker) hasPendingCancelsOrTerminates() bool {
+	return len(i.GetCancelWorkflows()) > 0 ||
+		len(i.GetTerminateWorkflows()) > 0 ||
+		len(i.GetCancelActions()) > 0 ||
+		len(i.GetTerminateActions()) > 0
+}
+
 // getEligibleBufferedStarts returns all BufferedStarts that are marked for
 // execution (Attempt > 0), haven't been started yet (no RunId), and aren't
 // presently backing off, based on last processed time.
@@ -431,22 +474,30 @@ func (i *Invoker) getEligibleBufferedStarts() []*schedulespb.BufferedStart {
 	lastProcessed := i.GetLastProcessedTime().AsTime()
 	return util.FilterSlice(i.GetBufferedStarts(), func(start *schedulespb.BufferedStart) bool {
 		return start.Attempt > 0 &&
-			start.GetRunId() == "" &&
+			startRunID(start) == "" &&
 			!start.GetBackoffTime().AsTime().After(lastProcessed)
 	})
 }
 
-// runningWorkflowExecutions returns the list of workflow executions that
-// have been started but not yet completed.
+// runningActionExecutions returns the executions that have been started but not yet completed, for
+// completion-tracked actions.
+func (i *Invoker) runningActionExecutions() []*schedulespb.ActionExecution {
+	var running []*schedulespb.ActionExecution
+	for _, start := range i.GetBufferedStarts() {
+		if startRunID(start) != "" && start.GetCompleted() == nil &&
+			internal.TracksCompletionResult(start.GetOverlapPolicy()) {
+			running = append(running, startActionExecution(start))
+		}
+	}
+	return running
+}
+
+// runningWorkflowExecutions returns the running executions of Workflow actions.
 func (i *Invoker) runningWorkflowExecutions() []*commonpb.WorkflowExecution {
 	var running []*commonpb.WorkflowExecution
-	for _, start := range i.GetBufferedStarts() {
-		if start.GetRunId() != "" && start.GetCompleted() == nil &&
-			internal.TracksCompletionResult(start.GetOverlapPolicy()) {
-			running = append(running, &commonpb.WorkflowExecution{
-				WorkflowId: start.GetWorkflowId(),
-				RunId:      start.GetRunId(),
-			})
+	for _, action := range i.runningActionExecutions() {
+		if wf := action.GetWorkflowExecution(); wf != nil {
+			running = append(running, wf)
 		}
 	}
 	return running
@@ -460,23 +511,11 @@ func (i *Invoker) recentActions(storedActions []*schedulepb.ScheduleActionResult
 		results = append(results, common.CloneProto(action))
 	}
 	for _, start := range i.GetBufferedStarts() {
-		// Only include workflows that have been started (have a RunId).
-		if start.GetRunId() == "" {
+		// Only include executions that have been started (have a RunId).
+		if startRunID(start) == "" {
 			continue
 		}
-		status := enumspb.WORKFLOW_EXECUTION_STATUS_RUNNING
-		if start.GetCompleted() != nil {
-			status = start.GetCompleted().GetStatus()
-		}
-		results = append(results, &schedulepb.ScheduleActionResult{
-			ScheduleTime: start.GetActualTime(),
-			ActualTime:   start.GetStartTime(),
-			StartWorkflowResult: &commonpb.WorkflowExecution{
-				WorkflowId: start.GetWorkflowId(),
-				RunId:      start.GetRunId(),
-			},
-			StartWorkflowStatus: status,
-		})
+		results = append(results, newScheduleActionResult(start, start.GetCompleted()))
 	}
 	slices.SortFunc(results, func(a, b *schedulepb.ScheduleActionResult) int {
 		return a.GetActualTime().AsTime().Compare(b.GetActualTime().AsTime())
@@ -495,7 +534,7 @@ func (i *Invoker) recentActions(storedActions []*schedulepb.ScheduleActionResult
 func (i *Invoker) bufferedStartsCount() int {
 	count := 0
 	for _, start := range i.GetBufferedStarts() {
-		if start.GetRunId() == "" {
+		if startRunID(start) == "" {
 			count++
 		}
 	}

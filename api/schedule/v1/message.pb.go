@@ -11,10 +11,10 @@ import (
 	sync "sync"
 	unsafe "unsafe"
 
-	v12 "go.temporal.io/api/common/v1"
+	v11 "go.temporal.io/api/common/v1"
 	v1 "go.temporal.io/api/enums/v1"
 	v13 "go.temporal.io/api/failure/v1"
-	v11 "go.temporal.io/api/schedule/v1"
+	v12 "go.temporal.io/api/schedule/v1"
 	v14 "go.temporal.io/api/workflowservice/v1"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
@@ -69,9 +69,13 @@ type BufferedStart struct {
 	// True when a running BufferedStart is known to have a Nexus callback
 	// attached. False when a BufferedStart originated from a migrated V1
 	// workflow. Only used by CHASM scheduler, for migration from V1.
-	HasCallback   bool `protobuf:"varint,13,opt,name=has_callback,json=hasCallback,proto3" json:"has_callback,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	HasCallback bool `protobuf:"varint,13,opt,name=has_callback,json=hasCallback,proto3" json:"has_callback,omitempty"`
+	// The execution this start targets, typed by action. Only used by the CHASM scheduler. The execution ID is set when
+	// the start is buffered and the run ID once the start succeeds. Activity starts only use this field. Workflow starts
+	// also populate workflow_id and run_id, and records without this field are Workflow starts.
+	ActionExecution *ActionExecution `protobuf:"bytes,14,opt,name=action_execution,json=actionExecution,proto3" json:"action_execution,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *BufferedStart) Reset() {
@@ -195,21 +199,118 @@ func (x *BufferedStart) GetHasCallback() bool {
 	return false
 }
 
-// Result when a workflow execution has completed.
+func (x *BufferedStart) GetActionExecution() *ActionExecution {
+	if x != nil {
+		return x.ActionExecution
+	}
+	return nil
+}
+
+// A reference to an execution started by a schedule action.
+type ActionExecution struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Types that are valid to be assigned to Execution:
+	//
+	//	*ActionExecution_WorkflowExecution
+	//	*ActionExecution_ActivityExecution
+	Execution     isActionExecution_Execution `protobuf_oneof:"execution"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ActionExecution) Reset() {
+	*x = ActionExecution{}
+	mi := &file_temporal_server_api_schedule_v1_message_proto_msgTypes[1]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ActionExecution) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ActionExecution) ProtoMessage() {}
+
+func (x *ActionExecution) ProtoReflect() protoreflect.Message {
+	mi := &file_temporal_server_api_schedule_v1_message_proto_msgTypes[1]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ActionExecution.ProtoReflect.Descriptor instead.
+func (*ActionExecution) Descriptor() ([]byte, []int) {
+	return file_temporal_server_api_schedule_v1_message_proto_rawDescGZIP(), []int{1}
+}
+
+func (x *ActionExecution) GetExecution() isActionExecution_Execution {
+	if x != nil {
+		return x.Execution
+	}
+	return nil
+}
+
+func (x *ActionExecution) GetWorkflowExecution() *v11.WorkflowExecution {
+	if x != nil {
+		if x, ok := x.Execution.(*ActionExecution_WorkflowExecution); ok {
+			return x.WorkflowExecution
+		}
+	}
+	return nil
+}
+
+func (x *ActionExecution) GetActivityExecution() *v11.ActivityExecution {
+	if x != nil {
+		if x, ok := x.Execution.(*ActionExecution_ActivityExecution); ok {
+			return x.ActivityExecution
+		}
+	}
+	return nil
+}
+
+type isActionExecution_Execution interface {
+	isActionExecution_Execution()
+}
+
+type ActionExecution_WorkflowExecution struct {
+	WorkflowExecution *v11.WorkflowExecution `protobuf:"bytes,1,opt,name=workflow_execution,json=workflowExecution,proto3,oneof"`
+}
+
+type ActionExecution_ActivityExecution struct {
+	ActivityExecution *v11.ActivityExecution `protobuf:"bytes,2,opt,name=activity_execution,json=activityExecution,proto3,oneof"`
+}
+
+func (*ActionExecution_WorkflowExecution) isActionExecution_Execution() {}
+
+func (*ActionExecution_ActivityExecution) isActionExecution_Execution() {}
+
+// Result when an action's execution has completed.
 // Only used by the CHASM scheduler.
 type CompletedResult struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// The final status of the workflow execution.
+	// The final status of a workflow execution. Records without action_status are Workflow results.
 	Status v1.WorkflowExecutionStatus `protobuf:"varint,1,opt,name=status,proto3,enum=temporal.api.enums.v1.WorkflowExecutionStatus" json:"status,omitempty"`
-	// The time the workflow closed.
-	CloseTime     *timestamppb.Timestamp `protobuf:"bytes,2,opt,name=close_time,json=closeTime,proto3" json:"close_time,omitempty"`
+	// The time the execution closed.
+	CloseTime *timestamppb.Timestamp `protobuf:"bytes,2,opt,name=close_time,json=closeTime,proto3" json:"close_time,omitempty"`
+	// The final status of the execution, typed by action. Workflow results also populate status.
+	//
+	// Types that are valid to be assigned to ActionStatus:
+	//
+	//	*CompletedResult_WorkflowStatus
+	//	*CompletedResult_ActivityStatus
+	ActionStatus  isCompletedResult_ActionStatus `protobuf_oneof:"action_status"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *CompletedResult) Reset() {
 	*x = CompletedResult{}
-	mi := &file_temporal_server_api_schedule_v1_message_proto_msgTypes[1]
+	mi := &file_temporal_server_api_schedule_v1_message_proto_msgTypes[2]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -221,7 +322,7 @@ func (x *CompletedResult) String() string {
 func (*CompletedResult) ProtoMessage() {}
 
 func (x *CompletedResult) ProtoReflect() protoreflect.Message {
-	mi := &file_temporal_server_api_schedule_v1_message_proto_msgTypes[1]
+	mi := &file_temporal_server_api_schedule_v1_message_proto_msgTypes[2]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -234,7 +335,7 @@ func (x *CompletedResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CompletedResult.ProtoReflect.Descriptor instead.
 func (*CompletedResult) Descriptor() ([]byte, []int) {
-	return file_temporal_server_api_schedule_v1_message_proto_rawDescGZIP(), []int{1}
+	return file_temporal_server_api_schedule_v1_message_proto_rawDescGZIP(), []int{2}
 }
 
 func (x *CompletedResult) GetStatus() v1.WorkflowExecutionStatus {
@@ -251,6 +352,47 @@ func (x *CompletedResult) GetCloseTime() *timestamppb.Timestamp {
 	return nil
 }
 
+func (x *CompletedResult) GetActionStatus() isCompletedResult_ActionStatus {
+	if x != nil {
+		return x.ActionStatus
+	}
+	return nil
+}
+
+func (x *CompletedResult) GetWorkflowStatus() v1.WorkflowExecutionStatus {
+	if x != nil {
+		if x, ok := x.ActionStatus.(*CompletedResult_WorkflowStatus); ok {
+			return x.WorkflowStatus
+		}
+	}
+	return v1.WorkflowExecutionStatus(0)
+}
+
+func (x *CompletedResult) GetActivityStatus() v1.ActivityExecutionStatus {
+	if x != nil {
+		if x, ok := x.ActionStatus.(*CompletedResult_ActivityStatus); ok {
+			return x.ActivityStatus
+		}
+	}
+	return v1.ActivityExecutionStatus(0)
+}
+
+type isCompletedResult_ActionStatus interface {
+	isCompletedResult_ActionStatus()
+}
+
+type CompletedResult_WorkflowStatus struct {
+	WorkflowStatus v1.WorkflowExecutionStatus `protobuf:"varint,3,opt,name=workflow_status,json=workflowStatus,proto3,enum=temporal.api.enums.v1.WorkflowExecutionStatus,oneof"`
+}
+
+type CompletedResult_ActivityStatus struct {
+	ActivityStatus v1.ActivityExecutionStatus `protobuf:"varint,4,opt,name=activity_status,json=activityStatus,proto3,enum=temporal.api.enums.v1.ActivityExecutionStatus,oneof"`
+}
+
+func (*CompletedResult_WorkflowStatus) isCompletedResult_ActionStatus() {}
+
+func (*CompletedResult_ActivityStatus) isCompletedResult_ActionStatus() {}
+
 type InternalState struct {
 	state             protoimpl.MessageState `protogen:"open.v1"`
 	Namespace         string                 `protobuf:"bytes,1,opt,name=namespace,proto3" json:"namespace,omitempty"`
@@ -258,9 +400,9 @@ type InternalState struct {
 	ScheduleId        string                 `protobuf:"bytes,8,opt,name=schedule_id,json=scheduleId,proto3" json:"schedule_id,omitempty"`
 	LastProcessedTime *timestamppb.Timestamp `protobuf:"bytes,3,opt,name=last_processed_time,json=lastProcessedTime,proto3" json:"last_processed_time,omitempty"`
 	BufferedStarts    []*BufferedStart       `protobuf:"bytes,4,rep,name=buffered_starts,json=bufferedStarts,proto3" json:"buffered_starts,omitempty"`
-	OngoingBackfills  []*v11.BackfillRequest `protobuf:"bytes,10,rep,name=ongoing_backfills,json=ongoingBackfills,proto3" json:"ongoing_backfills,omitempty"`
+	OngoingBackfills  []*v12.BackfillRequest `protobuf:"bytes,10,rep,name=ongoing_backfills,json=ongoingBackfills,proto3" json:"ongoing_backfills,omitempty"`
 	// last completion/failure
-	LastCompletionResult *v12.Payloads `protobuf:"bytes,5,opt,name=last_completion_result,json=lastCompletionResult,proto3" json:"last_completion_result,omitempty"`
+	LastCompletionResult *v11.Payloads `protobuf:"bytes,5,opt,name=last_completion_result,json=lastCompletionResult,proto3" json:"last_completion_result,omitempty"`
 	ContinuedFailure     *v13.Failure  `protobuf:"bytes,6,opt,name=continued_failure,json=continuedFailure,proto3" json:"continued_failure,omitempty"`
 	// conflict token is implemented as simple sequence number
 	ConflictToken    int64 `protobuf:"varint,7,opt,name=conflict_token,json=conflictToken,proto3" json:"conflict_token,omitempty"`
@@ -272,7 +414,7 @@ type InternalState struct {
 
 func (x *InternalState) Reset() {
 	*x = InternalState{}
-	mi := &file_temporal_server_api_schedule_v1_message_proto_msgTypes[2]
+	mi := &file_temporal_server_api_schedule_v1_message_proto_msgTypes[3]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -284,7 +426,7 @@ func (x *InternalState) String() string {
 func (*InternalState) ProtoMessage() {}
 
 func (x *InternalState) ProtoReflect() protoreflect.Message {
-	mi := &file_temporal_server_api_schedule_v1_message_proto_msgTypes[2]
+	mi := &file_temporal_server_api_schedule_v1_message_proto_msgTypes[3]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -297,7 +439,7 @@ func (x *InternalState) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use InternalState.ProtoReflect.Descriptor instead.
 func (*InternalState) Descriptor() ([]byte, []int) {
-	return file_temporal_server_api_schedule_v1_message_proto_rawDescGZIP(), []int{2}
+	return file_temporal_server_api_schedule_v1_message_proto_rawDescGZIP(), []int{3}
 }
 
 func (x *InternalState) GetNamespace() string {
@@ -335,14 +477,14 @@ func (x *InternalState) GetBufferedStarts() []*BufferedStart {
 	return nil
 }
 
-func (x *InternalState) GetOngoingBackfills() []*v11.BackfillRequest {
+func (x *InternalState) GetOngoingBackfills() []*v12.BackfillRequest {
 	if x != nil {
 		return x.OngoingBackfills
 	}
 	return nil
 }
 
-func (x *InternalState) GetLastCompletionResult() *v12.Payloads {
+func (x *InternalState) GetLastCompletionResult() *v11.Payloads {
 	if x != nil {
 		return x.LastCompletionResult
 	}
@@ -379,9 +521,9 @@ func (x *InternalState) GetPendingMigration() bool {
 
 type StartScheduleArgs struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
-	Schedule      *v11.Schedule          `protobuf:"bytes,1,opt,name=schedule,proto3" json:"schedule,omitempty"`
-	Info          *v11.ScheduleInfo      `protobuf:"bytes,2,opt,name=info,proto3" json:"info,omitempty"`
-	InitialPatch  *v11.SchedulePatch     `protobuf:"bytes,3,opt,name=initial_patch,json=initialPatch,proto3" json:"initial_patch,omitempty"`
+	Schedule      *v12.Schedule          `protobuf:"bytes,1,opt,name=schedule,proto3" json:"schedule,omitempty"`
+	Info          *v12.ScheduleInfo      `protobuf:"bytes,2,opt,name=info,proto3" json:"info,omitempty"`
+	InitialPatch  *v12.SchedulePatch     `protobuf:"bytes,3,opt,name=initial_patch,json=initialPatch,proto3" json:"initial_patch,omitempty"`
 	State         *InternalState         `protobuf:"bytes,4,opt,name=state,proto3" json:"state,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -389,7 +531,7 @@ type StartScheduleArgs struct {
 
 func (x *StartScheduleArgs) Reset() {
 	*x = StartScheduleArgs{}
-	mi := &file_temporal_server_api_schedule_v1_message_proto_msgTypes[3]
+	mi := &file_temporal_server_api_schedule_v1_message_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -401,7 +543,7 @@ func (x *StartScheduleArgs) String() string {
 func (*StartScheduleArgs) ProtoMessage() {}
 
 func (x *StartScheduleArgs) ProtoReflect() protoreflect.Message {
-	mi := &file_temporal_server_api_schedule_v1_message_proto_msgTypes[3]
+	mi := &file_temporal_server_api_schedule_v1_message_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -414,24 +556,24 @@ func (x *StartScheduleArgs) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StartScheduleArgs.ProtoReflect.Descriptor instead.
 func (*StartScheduleArgs) Descriptor() ([]byte, []int) {
-	return file_temporal_server_api_schedule_v1_message_proto_rawDescGZIP(), []int{3}
+	return file_temporal_server_api_schedule_v1_message_proto_rawDescGZIP(), []int{4}
 }
 
-func (x *StartScheduleArgs) GetSchedule() *v11.Schedule {
+func (x *StartScheduleArgs) GetSchedule() *v12.Schedule {
 	if x != nil {
 		return x.Schedule
 	}
 	return nil
 }
 
-func (x *StartScheduleArgs) GetInfo() *v11.ScheduleInfo {
+func (x *StartScheduleArgs) GetInfo() *v12.ScheduleInfo {
 	if x != nil {
 		return x.Info
 	}
 	return nil
 }
 
-func (x *StartScheduleArgs) GetInitialPatch() *v11.SchedulePatch {
+func (x *StartScheduleArgs) GetInitialPatch() *v12.SchedulePatch {
 	if x != nil {
 		return x.InitialPatch
 	}
@@ -447,16 +589,16 @@ func (x *StartScheduleArgs) GetState() *InternalState {
 
 type FullUpdateRequest struct {
 	state            protoimpl.MessageState `protogen:"open.v1"`
-	Schedule         *v11.Schedule          `protobuf:"bytes,1,opt,name=schedule,proto3" json:"schedule,omitempty"`
+	Schedule         *v12.Schedule          `protobuf:"bytes,1,opt,name=schedule,proto3" json:"schedule,omitempty"`
 	ConflictToken    int64                  `protobuf:"varint,2,opt,name=conflict_token,json=conflictToken,proto3" json:"conflict_token,omitempty"`
-	SearchAttributes *v12.SearchAttributes  `protobuf:"bytes,3,opt,name=search_attributes,json=searchAttributes,proto3" json:"search_attributes,omitempty"`
+	SearchAttributes *v11.SearchAttributes  `protobuf:"bytes,3,opt,name=search_attributes,json=searchAttributes,proto3" json:"search_attributes,omitempty"`
 	unknownFields    protoimpl.UnknownFields
 	sizeCache        protoimpl.SizeCache
 }
 
 func (x *FullUpdateRequest) Reset() {
 	*x = FullUpdateRequest{}
-	mi := &file_temporal_server_api_schedule_v1_message_proto_msgTypes[4]
+	mi := &file_temporal_server_api_schedule_v1_message_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -468,7 +610,7 @@ func (x *FullUpdateRequest) String() string {
 func (*FullUpdateRequest) ProtoMessage() {}
 
 func (x *FullUpdateRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_temporal_server_api_schedule_v1_message_proto_msgTypes[4]
+	mi := &file_temporal_server_api_schedule_v1_message_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -481,10 +623,10 @@ func (x *FullUpdateRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FullUpdateRequest.ProtoReflect.Descriptor instead.
 func (*FullUpdateRequest) Descriptor() ([]byte, []int) {
-	return file_temporal_server_api_schedule_v1_message_proto_rawDescGZIP(), []int{4}
+	return file_temporal_server_api_schedule_v1_message_proto_rawDescGZIP(), []int{5}
 }
 
-func (x *FullUpdateRequest) GetSchedule() *v11.Schedule {
+func (x *FullUpdateRequest) GetSchedule() *v12.Schedule {
 	if x != nil {
 		return x.Schedule
 	}
@@ -498,7 +640,7 @@ func (x *FullUpdateRequest) GetConflictToken() int64 {
 	return 0
 }
 
-func (x *FullUpdateRequest) GetSearchAttributes() *v12.SearchAttributes {
+func (x *FullUpdateRequest) GetSearchAttributes() *v11.SearchAttributes {
 	if x != nil {
 		return x.SearchAttributes
 	}
@@ -507,8 +649,8 @@ func (x *FullUpdateRequest) GetSearchAttributes() *v12.SearchAttributes {
 
 type DescribeResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
-	Schedule      *v11.Schedule          `protobuf:"bytes,1,opt,name=schedule,proto3" json:"schedule,omitempty"`
-	Info          *v11.ScheduleInfo      `protobuf:"bytes,2,opt,name=info,proto3" json:"info,omitempty"`
+	Schedule      *v12.Schedule          `protobuf:"bytes,1,opt,name=schedule,proto3" json:"schedule,omitempty"`
+	Info          *v12.ScheduleInfo      `protobuf:"bytes,2,opt,name=info,proto3" json:"info,omitempty"`
 	ConflictToken int64                  `protobuf:"varint,3,opt,name=conflict_token,json=conflictToken,proto3" json:"conflict_token,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -516,7 +658,7 @@ type DescribeResponse struct {
 
 func (x *DescribeResponse) Reset() {
 	*x = DescribeResponse{}
-	mi := &file_temporal_server_api_schedule_v1_message_proto_msgTypes[5]
+	mi := &file_temporal_server_api_schedule_v1_message_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -528,7 +670,7 @@ func (x *DescribeResponse) String() string {
 func (*DescribeResponse) ProtoMessage() {}
 
 func (x *DescribeResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_temporal_server_api_schedule_v1_message_proto_msgTypes[5]
+	mi := &file_temporal_server_api_schedule_v1_message_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -541,17 +683,17 @@ func (x *DescribeResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DescribeResponse.ProtoReflect.Descriptor instead.
 func (*DescribeResponse) Descriptor() ([]byte, []int) {
-	return file_temporal_server_api_schedule_v1_message_proto_rawDescGZIP(), []int{5}
+	return file_temporal_server_api_schedule_v1_message_proto_rawDescGZIP(), []int{6}
 }
 
-func (x *DescribeResponse) GetSchedule() *v11.Schedule {
+func (x *DescribeResponse) GetSchedule() *v12.Schedule {
 	if x != nil {
 		return x.Schedule
 	}
 	return nil
 }
 
-func (x *DescribeResponse) GetInfo() *v11.ScheduleInfo {
+func (x *DescribeResponse) GetInfo() *v12.ScheduleInfo {
 	if x != nil {
 		return x.Info
 	}
@@ -569,7 +711,7 @@ type WatchWorkflowRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Note: this will be sent to the activity with empty execution.run_id, and
 	// the run id that we started in first_execution_run_id.
-	Execution           *v12.WorkflowExecution `protobuf:"bytes,3,opt,name=execution,proto3" json:"execution,omitempty"`
+	Execution           *v11.WorkflowExecution `protobuf:"bytes,3,opt,name=execution,proto3" json:"execution,omitempty"`
 	FirstExecutionRunId string                 `protobuf:"bytes,4,opt,name=first_execution_run_id,json=firstExecutionRunId,proto3" json:"first_execution_run_id,omitempty"`
 	LongPoll            bool                   `protobuf:"varint,5,opt,name=long_poll,json=longPoll,proto3" json:"long_poll,omitempty"`
 	unknownFields       protoimpl.UnknownFields
@@ -578,7 +720,7 @@ type WatchWorkflowRequest struct {
 
 func (x *WatchWorkflowRequest) Reset() {
 	*x = WatchWorkflowRequest{}
-	mi := &file_temporal_server_api_schedule_v1_message_proto_msgTypes[6]
+	mi := &file_temporal_server_api_schedule_v1_message_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -590,7 +732,7 @@ func (x *WatchWorkflowRequest) String() string {
 func (*WatchWorkflowRequest) ProtoMessage() {}
 
 func (x *WatchWorkflowRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_temporal_server_api_schedule_v1_message_proto_msgTypes[6]
+	mi := &file_temporal_server_api_schedule_v1_message_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -603,10 +745,10 @@ func (x *WatchWorkflowRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WatchWorkflowRequest.ProtoReflect.Descriptor instead.
 func (*WatchWorkflowRequest) Descriptor() ([]byte, []int) {
-	return file_temporal_server_api_schedule_v1_message_proto_rawDescGZIP(), []int{6}
+	return file_temporal_server_api_schedule_v1_message_proto_rawDescGZIP(), []int{7}
 }
 
-func (x *WatchWorkflowRequest) GetExecution() *v12.WorkflowExecution {
+func (x *WatchWorkflowRequest) GetExecution() *v11.WorkflowExecution {
 	if x != nil {
 		return x.Execution
 	}
@@ -643,7 +785,7 @@ type WatchWorkflowResponse struct {
 
 func (x *WatchWorkflowResponse) Reset() {
 	*x = WatchWorkflowResponse{}
-	mi := &file_temporal_server_api_schedule_v1_message_proto_msgTypes[7]
+	mi := &file_temporal_server_api_schedule_v1_message_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -655,7 +797,7 @@ func (x *WatchWorkflowResponse) String() string {
 func (*WatchWorkflowResponse) ProtoMessage() {}
 
 func (x *WatchWorkflowResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_temporal_server_api_schedule_v1_message_proto_msgTypes[7]
+	mi := &file_temporal_server_api_schedule_v1_message_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -668,7 +810,7 @@ func (x *WatchWorkflowResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WatchWorkflowResponse.ProtoReflect.Descriptor instead.
 func (*WatchWorkflowResponse) Descriptor() ([]byte, []int) {
-	return file_temporal_server_api_schedule_v1_message_proto_rawDescGZIP(), []int{7}
+	return file_temporal_server_api_schedule_v1_message_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *WatchWorkflowResponse) GetStatus() v1.WorkflowExecutionStatus {
@@ -685,7 +827,7 @@ func (x *WatchWorkflowResponse) GetResultFailure() isWatchWorkflowResponse_Resul
 	return nil
 }
 
-func (x *WatchWorkflowResponse) GetResult() *v12.Payloads {
+func (x *WatchWorkflowResponse) GetResult() *v11.Payloads {
 	if x != nil {
 		if x, ok := x.ResultFailure.(*WatchWorkflowResponse_Result); ok {
 			return x.Result
@@ -715,7 +857,7 @@ type isWatchWorkflowResponse_ResultFailure interface {
 }
 
 type WatchWorkflowResponse_Result struct {
-	Result *v12.Payloads `protobuf:"bytes,2,opt,name=result,proto3,oneof"`
+	Result *v11.Payloads `protobuf:"bytes,2,opt,name=result,proto3,oneof"`
 }
 
 type WatchWorkflowResponse_Failure struct {
@@ -736,7 +878,7 @@ type StartWorkflowRequest struct {
 
 func (x *StartWorkflowRequest) Reset() {
 	*x = StartWorkflowRequest{}
-	mi := &file_temporal_server_api_schedule_v1_message_proto_msgTypes[8]
+	mi := &file_temporal_server_api_schedule_v1_message_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -748,7 +890,7 @@ func (x *StartWorkflowRequest) String() string {
 func (*StartWorkflowRequest) ProtoMessage() {}
 
 func (x *StartWorkflowRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_temporal_server_api_schedule_v1_message_proto_msgTypes[8]
+	mi := &file_temporal_server_api_schedule_v1_message_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -761,7 +903,7 @@ func (x *StartWorkflowRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StartWorkflowRequest.ProtoReflect.Descriptor instead.
 func (*StartWorkflowRequest) Descriptor() ([]byte, []int) {
-	return file_temporal_server_api_schedule_v1_message_proto_rawDescGZIP(), []int{8}
+	return file_temporal_server_api_schedule_v1_message_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *StartWorkflowRequest) GetRequest() *v14.StartWorkflowExecutionRequest {
@@ -788,7 +930,7 @@ type StartWorkflowResponse struct {
 
 func (x *StartWorkflowResponse) Reset() {
 	*x = StartWorkflowResponse{}
-	mi := &file_temporal_server_api_schedule_v1_message_proto_msgTypes[9]
+	mi := &file_temporal_server_api_schedule_v1_message_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -800,7 +942,7 @@ func (x *StartWorkflowResponse) String() string {
 func (*StartWorkflowResponse) ProtoMessage() {}
 
 func (x *StartWorkflowResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_temporal_server_api_schedule_v1_message_proto_msgTypes[9]
+	mi := &file_temporal_server_api_schedule_v1_message_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -813,7 +955,7 @@ func (x *StartWorkflowResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StartWorkflowResponse.ProtoReflect.Descriptor instead.
 func (*StartWorkflowResponse) Descriptor() ([]byte, []int) {
-	return file_temporal_server_api_schedule_v1_message_proto_rawDescGZIP(), []int{9}
+	return file_temporal_server_api_schedule_v1_message_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *StartWorkflowResponse) GetRunId() string {
@@ -835,7 +977,7 @@ type CancelWorkflowRequest struct {
 	RequestId string                 `protobuf:"bytes,3,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
 	Identity  string                 `protobuf:"bytes,4,opt,name=identity,proto3" json:"identity,omitempty"`
 	// Note: run id in execution is first execution run id
-	Execution     *v12.WorkflowExecution `protobuf:"bytes,5,opt,name=execution,proto3" json:"execution,omitempty"`
+	Execution     *v11.WorkflowExecution `protobuf:"bytes,5,opt,name=execution,proto3" json:"execution,omitempty"`
 	Reason        string                 `protobuf:"bytes,6,opt,name=reason,proto3" json:"reason,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -843,7 +985,7 @@ type CancelWorkflowRequest struct {
 
 func (x *CancelWorkflowRequest) Reset() {
 	*x = CancelWorkflowRequest{}
-	mi := &file_temporal_server_api_schedule_v1_message_proto_msgTypes[10]
+	mi := &file_temporal_server_api_schedule_v1_message_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -855,7 +997,7 @@ func (x *CancelWorkflowRequest) String() string {
 func (*CancelWorkflowRequest) ProtoMessage() {}
 
 func (x *CancelWorkflowRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_temporal_server_api_schedule_v1_message_proto_msgTypes[10]
+	mi := &file_temporal_server_api_schedule_v1_message_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -868,7 +1010,7 @@ func (x *CancelWorkflowRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CancelWorkflowRequest.ProtoReflect.Descriptor instead.
 func (*CancelWorkflowRequest) Descriptor() ([]byte, []int) {
-	return file_temporal_server_api_schedule_v1_message_proto_rawDescGZIP(), []int{10}
+	return file_temporal_server_api_schedule_v1_message_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *CancelWorkflowRequest) GetRequestId() string {
@@ -885,7 +1027,7 @@ func (x *CancelWorkflowRequest) GetIdentity() string {
 	return ""
 }
 
-func (x *CancelWorkflowRequest) GetExecution() *v12.WorkflowExecution {
+func (x *CancelWorkflowRequest) GetExecution() *v11.WorkflowExecution {
 	if x != nil {
 		return x.Execution
 	}
@@ -904,7 +1046,7 @@ type TerminateWorkflowRequest struct {
 	RequestId string                 `protobuf:"bytes,3,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
 	Identity  string                 `protobuf:"bytes,4,opt,name=identity,proto3" json:"identity,omitempty"`
 	// Note: run id in execution is first execution run id
-	Execution     *v12.WorkflowExecution `protobuf:"bytes,5,opt,name=execution,proto3" json:"execution,omitempty"`
+	Execution     *v11.WorkflowExecution `protobuf:"bytes,5,opt,name=execution,proto3" json:"execution,omitempty"`
 	Reason        string                 `protobuf:"bytes,6,opt,name=reason,proto3" json:"reason,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -912,7 +1054,7 @@ type TerminateWorkflowRequest struct {
 
 func (x *TerminateWorkflowRequest) Reset() {
 	*x = TerminateWorkflowRequest{}
-	mi := &file_temporal_server_api_schedule_v1_message_proto_msgTypes[11]
+	mi := &file_temporal_server_api_schedule_v1_message_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -924,7 +1066,7 @@ func (x *TerminateWorkflowRequest) String() string {
 func (*TerminateWorkflowRequest) ProtoMessage() {}
 
 func (x *TerminateWorkflowRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_temporal_server_api_schedule_v1_message_proto_msgTypes[11]
+	mi := &file_temporal_server_api_schedule_v1_message_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -937,7 +1079,7 @@ func (x *TerminateWorkflowRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TerminateWorkflowRequest.ProtoReflect.Descriptor instead.
 func (*TerminateWorkflowRequest) Descriptor() ([]byte, []int) {
-	return file_temporal_server_api_schedule_v1_message_proto_rawDescGZIP(), []int{11}
+	return file_temporal_server_api_schedule_v1_message_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *TerminateWorkflowRequest) GetRequestId() string {
@@ -954,7 +1096,7 @@ func (x *TerminateWorkflowRequest) GetIdentity() string {
 	return ""
 }
 
-func (x *TerminateWorkflowRequest) GetExecution() *v12.WorkflowExecution {
+func (x *TerminateWorkflowRequest) GetExecution() *v11.WorkflowExecution {
 	if x != nil {
 		return x.Execution
 	}
@@ -987,7 +1129,7 @@ type NextTimeCache struct {
 
 func (x *NextTimeCache) Reset() {
 	*x = NextTimeCache{}
-	mi := &file_temporal_server_api_schedule_v1_message_proto_msgTypes[12]
+	mi := &file_temporal_server_api_schedule_v1_message_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -999,7 +1141,7 @@ func (x *NextTimeCache) String() string {
 func (*NextTimeCache) ProtoMessage() {}
 
 func (x *NextTimeCache) ProtoReflect() protoreflect.Message {
-	mi := &file_temporal_server_api_schedule_v1_message_proto_msgTypes[12]
+	mi := &file_temporal_server_api_schedule_v1_message_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1012,7 +1154,7 @@ func (x *NextTimeCache) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use NextTimeCache.ProtoReflect.Descriptor instead.
 func (*NextTimeCache) Descriptor() ([]byte, []int) {
-	return file_temporal_server_api_schedule_v1_message_proto_rawDescGZIP(), []int{12}
+	return file_temporal_server_api_schedule_v1_message_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *NextTimeCache) GetVersion() int64 {
@@ -1054,7 +1196,7 @@ var File_temporal_server_api_schedule_v1_message_proto protoreflect.FileDescript
 
 const file_temporal_server_api_schedule_v1_message_proto_rawDesc = "" +
 	"\n" +
-	"-temporal/server/api/schedule/v1/message.proto\x12\x1ftemporal.server.api.schedule.v1\x1a\x1fgoogle/protobuf/timestamp.proto\x1a$temporal/api/common/v1/message.proto\x1a$temporal/api/enums/v1/schedule.proto\x1a$temporal/api/enums/v1/workflow.proto\x1a%temporal/api/failure/v1/message.proto\x1a&temporal/api/schedule/v1/message.proto\x1a6temporal/api/workflowservice/v1/request_response.proto\"\x95\x05\n" +
+	"-temporal/server/api/schedule/v1/message.proto\x12\x1ftemporal.server.api.schedule.v1\x1a\x1fgoogle/protobuf/timestamp.proto\x1a$temporal/api/common/v1/message.proto\x1a$temporal/api/enums/v1/activity.proto\x1a$temporal/api/enums/v1/schedule.proto\x1a$temporal/api/enums/v1/workflow.proto\x1a%temporal/api/failure/v1/message.proto\x1a&temporal/api/schedule/v1/message.proto\x1a6temporal/api/workflowservice/v1/request_response.proto\"\xf2\x05\n" +
 	"\rBufferedStart\x12=\n" +
 	"\fnominal_time\x18\x01 \x01(\v2\x1a.google.protobuf.TimestampR\vnominalTime\x12;\n" +
 	"\vactual_time\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\n" +
@@ -1073,11 +1215,19 @@ const file_temporal_server_api_schedule_v1_message_proto_rawDesc = "" +
 	"\n" +
 	"start_time\x18\v \x01(\v2\x1a.google.protobuf.TimestampR\tstartTime\x12N\n" +
 	"\tcompleted\x18\f \x01(\v20.temporal.server.api.schedule.v1.CompletedResultR\tcompleted\x12!\n" +
-	"\fhas_callback\x18\r \x01(\bR\vhasCallback\"\x94\x01\n" +
+	"\fhas_callback\x18\r \x01(\bR\vhasCallback\x12[\n" +
+	"\x10action_execution\x18\x0e \x01(\v20.temporal.server.api.schedule.v1.ActionExecutionR\x0factionExecution\"\xd6\x01\n" +
+	"\x0fActionExecution\x12Z\n" +
+	"\x12workflow_execution\x18\x01 \x01(\v2).temporal.api.common.v1.WorkflowExecutionH\x00R\x11workflowExecution\x12Z\n" +
+	"\x12activity_execution\x18\x02 \x01(\v2).temporal.api.common.v1.ActivityExecutionH\x00R\x11activityExecutionB\v\n" +
+	"\texecution\"\xdb\x02\n" +
 	"\x0fCompletedResult\x12F\n" +
 	"\x06status\x18\x01 \x01(\x0e2..temporal.api.enums.v1.WorkflowExecutionStatusR\x06status\x129\n" +
 	"\n" +
-	"close_time\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\tcloseTime\"\x8c\x05\n" +
+	"close_time\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\tcloseTime\x12Y\n" +
+	"\x0fworkflow_status\x18\x03 \x01(\x0e2..temporal.api.enums.v1.WorkflowExecutionStatusH\x00R\x0eworkflowStatus\x12Y\n" +
+	"\x0factivity_status\x18\x04 \x01(\x0e2..temporal.api.enums.v1.ActivityExecutionStatusH\x00R\x0eactivityStatusB\x0f\n" +
+	"\raction_status\"\x8c\x05\n" +
 	"\rInternalState\x12\x1c\n" +
 	"\tnamespace\x18\x01 \x01(\tR\tnamespace\x12!\n" +
 	"\fnamespace_id\x18\x02 \x01(\tR\vnamespaceId\x12\x1f\n" +
@@ -1155,72 +1305,80 @@ func file_temporal_server_api_schedule_v1_message_proto_rawDescGZIP() []byte {
 	return file_temporal_server_api_schedule_v1_message_proto_rawDescData
 }
 
-var file_temporal_server_api_schedule_v1_message_proto_msgTypes = make([]protoimpl.MessageInfo, 13)
+var file_temporal_server_api_schedule_v1_message_proto_msgTypes = make([]protoimpl.MessageInfo, 14)
 var file_temporal_server_api_schedule_v1_message_proto_goTypes = []any{
 	(*BufferedStart)(nil),                     // 0: temporal.server.api.schedule.v1.BufferedStart
-	(*CompletedResult)(nil),                   // 1: temporal.server.api.schedule.v1.CompletedResult
-	(*InternalState)(nil),                     // 2: temporal.server.api.schedule.v1.InternalState
-	(*StartScheduleArgs)(nil),                 // 3: temporal.server.api.schedule.v1.StartScheduleArgs
-	(*FullUpdateRequest)(nil),                 // 4: temporal.server.api.schedule.v1.FullUpdateRequest
-	(*DescribeResponse)(nil),                  // 5: temporal.server.api.schedule.v1.DescribeResponse
-	(*WatchWorkflowRequest)(nil),              // 6: temporal.server.api.schedule.v1.WatchWorkflowRequest
-	(*WatchWorkflowResponse)(nil),             // 7: temporal.server.api.schedule.v1.WatchWorkflowResponse
-	(*StartWorkflowRequest)(nil),              // 8: temporal.server.api.schedule.v1.StartWorkflowRequest
-	(*StartWorkflowResponse)(nil),             // 9: temporal.server.api.schedule.v1.StartWorkflowResponse
-	(*CancelWorkflowRequest)(nil),             // 10: temporal.server.api.schedule.v1.CancelWorkflowRequest
-	(*TerminateWorkflowRequest)(nil),          // 11: temporal.server.api.schedule.v1.TerminateWorkflowRequest
-	(*NextTimeCache)(nil),                     // 12: temporal.server.api.schedule.v1.NextTimeCache
-	(*timestamppb.Timestamp)(nil),             // 13: google.protobuf.Timestamp
-	(v1.ScheduleOverlapPolicy)(0),             // 14: temporal.api.enums.v1.ScheduleOverlapPolicy
-	(v1.WorkflowExecutionStatus)(0),           // 15: temporal.api.enums.v1.WorkflowExecutionStatus
-	(*v11.BackfillRequest)(nil),               // 16: temporal.api.schedule.v1.BackfillRequest
-	(*v12.Payloads)(nil),                      // 17: temporal.api.common.v1.Payloads
-	(*v13.Failure)(nil),                       // 18: temporal.api.failure.v1.Failure
-	(*v11.Schedule)(nil),                      // 19: temporal.api.schedule.v1.Schedule
-	(*v11.ScheduleInfo)(nil),                  // 20: temporal.api.schedule.v1.ScheduleInfo
-	(*v11.SchedulePatch)(nil),                 // 21: temporal.api.schedule.v1.SchedulePatch
-	(*v12.SearchAttributes)(nil),              // 22: temporal.api.common.v1.SearchAttributes
-	(*v12.WorkflowExecution)(nil),             // 23: temporal.api.common.v1.WorkflowExecution
-	(*v14.StartWorkflowExecutionRequest)(nil), // 24: temporal.api.workflowservice.v1.StartWorkflowExecutionRequest
+	(*ActionExecution)(nil),                   // 1: temporal.server.api.schedule.v1.ActionExecution
+	(*CompletedResult)(nil),                   // 2: temporal.server.api.schedule.v1.CompletedResult
+	(*InternalState)(nil),                     // 3: temporal.server.api.schedule.v1.InternalState
+	(*StartScheduleArgs)(nil),                 // 4: temporal.server.api.schedule.v1.StartScheduleArgs
+	(*FullUpdateRequest)(nil),                 // 5: temporal.server.api.schedule.v1.FullUpdateRequest
+	(*DescribeResponse)(nil),                  // 6: temporal.server.api.schedule.v1.DescribeResponse
+	(*WatchWorkflowRequest)(nil),              // 7: temporal.server.api.schedule.v1.WatchWorkflowRequest
+	(*WatchWorkflowResponse)(nil),             // 8: temporal.server.api.schedule.v1.WatchWorkflowResponse
+	(*StartWorkflowRequest)(nil),              // 9: temporal.server.api.schedule.v1.StartWorkflowRequest
+	(*StartWorkflowResponse)(nil),             // 10: temporal.server.api.schedule.v1.StartWorkflowResponse
+	(*CancelWorkflowRequest)(nil),             // 11: temporal.server.api.schedule.v1.CancelWorkflowRequest
+	(*TerminateWorkflowRequest)(nil),          // 12: temporal.server.api.schedule.v1.TerminateWorkflowRequest
+	(*NextTimeCache)(nil),                     // 13: temporal.server.api.schedule.v1.NextTimeCache
+	(*timestamppb.Timestamp)(nil),             // 14: google.protobuf.Timestamp
+	(v1.ScheduleOverlapPolicy)(0),             // 15: temporal.api.enums.v1.ScheduleOverlapPolicy
+	(*v11.WorkflowExecution)(nil),             // 16: temporal.api.common.v1.WorkflowExecution
+	(*v11.ActivityExecution)(nil),             // 17: temporal.api.common.v1.ActivityExecution
+	(v1.WorkflowExecutionStatus)(0),           // 18: temporal.api.enums.v1.WorkflowExecutionStatus
+	(v1.ActivityExecutionStatus)(0),           // 19: temporal.api.enums.v1.ActivityExecutionStatus
+	(*v12.BackfillRequest)(nil),               // 20: temporal.api.schedule.v1.BackfillRequest
+	(*v11.Payloads)(nil),                      // 21: temporal.api.common.v1.Payloads
+	(*v13.Failure)(nil),                       // 22: temporal.api.failure.v1.Failure
+	(*v12.Schedule)(nil),                      // 23: temporal.api.schedule.v1.Schedule
+	(*v12.ScheduleInfo)(nil),                  // 24: temporal.api.schedule.v1.ScheduleInfo
+	(*v12.SchedulePatch)(nil),                 // 25: temporal.api.schedule.v1.SchedulePatch
+	(*v11.SearchAttributes)(nil),              // 26: temporal.api.common.v1.SearchAttributes
+	(*v14.StartWorkflowExecutionRequest)(nil), // 27: temporal.api.workflowservice.v1.StartWorkflowExecutionRequest
 }
 var file_temporal_server_api_schedule_v1_message_proto_depIdxs = []int32{
-	13, // 0: temporal.server.api.schedule.v1.BufferedStart.nominal_time:type_name -> google.protobuf.Timestamp
-	13, // 1: temporal.server.api.schedule.v1.BufferedStart.actual_time:type_name -> google.protobuf.Timestamp
-	13, // 2: temporal.server.api.schedule.v1.BufferedStart.desired_time:type_name -> google.protobuf.Timestamp
-	14, // 3: temporal.server.api.schedule.v1.BufferedStart.overlap_policy:type_name -> temporal.api.enums.v1.ScheduleOverlapPolicy
-	13, // 4: temporal.server.api.schedule.v1.BufferedStart.backoff_time:type_name -> google.protobuf.Timestamp
-	13, // 5: temporal.server.api.schedule.v1.BufferedStart.start_time:type_name -> google.protobuf.Timestamp
-	1,  // 6: temporal.server.api.schedule.v1.BufferedStart.completed:type_name -> temporal.server.api.schedule.v1.CompletedResult
-	15, // 7: temporal.server.api.schedule.v1.CompletedResult.status:type_name -> temporal.api.enums.v1.WorkflowExecutionStatus
-	13, // 8: temporal.server.api.schedule.v1.CompletedResult.close_time:type_name -> google.protobuf.Timestamp
-	13, // 9: temporal.server.api.schedule.v1.InternalState.last_processed_time:type_name -> google.protobuf.Timestamp
-	0,  // 10: temporal.server.api.schedule.v1.InternalState.buffered_starts:type_name -> temporal.server.api.schedule.v1.BufferedStart
-	16, // 11: temporal.server.api.schedule.v1.InternalState.ongoing_backfills:type_name -> temporal.api.schedule.v1.BackfillRequest
-	17, // 12: temporal.server.api.schedule.v1.InternalState.last_completion_result:type_name -> temporal.api.common.v1.Payloads
-	18, // 13: temporal.server.api.schedule.v1.InternalState.continued_failure:type_name -> temporal.api.failure.v1.Failure
-	19, // 14: temporal.server.api.schedule.v1.StartScheduleArgs.schedule:type_name -> temporal.api.schedule.v1.Schedule
-	20, // 15: temporal.server.api.schedule.v1.StartScheduleArgs.info:type_name -> temporal.api.schedule.v1.ScheduleInfo
-	21, // 16: temporal.server.api.schedule.v1.StartScheduleArgs.initial_patch:type_name -> temporal.api.schedule.v1.SchedulePatch
-	2,  // 17: temporal.server.api.schedule.v1.StartScheduleArgs.state:type_name -> temporal.server.api.schedule.v1.InternalState
-	19, // 18: temporal.server.api.schedule.v1.FullUpdateRequest.schedule:type_name -> temporal.api.schedule.v1.Schedule
-	22, // 19: temporal.server.api.schedule.v1.FullUpdateRequest.search_attributes:type_name -> temporal.api.common.v1.SearchAttributes
-	19, // 20: temporal.server.api.schedule.v1.DescribeResponse.schedule:type_name -> temporal.api.schedule.v1.Schedule
-	20, // 21: temporal.server.api.schedule.v1.DescribeResponse.info:type_name -> temporal.api.schedule.v1.ScheduleInfo
-	23, // 22: temporal.server.api.schedule.v1.WatchWorkflowRequest.execution:type_name -> temporal.api.common.v1.WorkflowExecution
-	15, // 23: temporal.server.api.schedule.v1.WatchWorkflowResponse.status:type_name -> temporal.api.enums.v1.WorkflowExecutionStatus
-	17, // 24: temporal.server.api.schedule.v1.WatchWorkflowResponse.result:type_name -> temporal.api.common.v1.Payloads
-	18, // 25: temporal.server.api.schedule.v1.WatchWorkflowResponse.failure:type_name -> temporal.api.failure.v1.Failure
-	13, // 26: temporal.server.api.schedule.v1.WatchWorkflowResponse.close_time:type_name -> google.protobuf.Timestamp
-	24, // 27: temporal.server.api.schedule.v1.StartWorkflowRequest.request:type_name -> temporal.api.workflowservice.v1.StartWorkflowExecutionRequest
-	13, // 28: temporal.server.api.schedule.v1.StartWorkflowResponse.real_start_time:type_name -> google.protobuf.Timestamp
-	23, // 29: temporal.server.api.schedule.v1.CancelWorkflowRequest.execution:type_name -> temporal.api.common.v1.WorkflowExecution
-	23, // 30: temporal.server.api.schedule.v1.TerminateWorkflowRequest.execution:type_name -> temporal.api.common.v1.WorkflowExecution
-	13, // 31: temporal.server.api.schedule.v1.NextTimeCache.start_time:type_name -> google.protobuf.Timestamp
-	32, // [32:32] is the sub-list for method output_type
-	32, // [32:32] is the sub-list for method input_type
-	32, // [32:32] is the sub-list for extension type_name
-	32, // [32:32] is the sub-list for extension extendee
-	0,  // [0:32] is the sub-list for field type_name
+	14, // 0: temporal.server.api.schedule.v1.BufferedStart.nominal_time:type_name -> google.protobuf.Timestamp
+	14, // 1: temporal.server.api.schedule.v1.BufferedStart.actual_time:type_name -> google.protobuf.Timestamp
+	14, // 2: temporal.server.api.schedule.v1.BufferedStart.desired_time:type_name -> google.protobuf.Timestamp
+	15, // 3: temporal.server.api.schedule.v1.BufferedStart.overlap_policy:type_name -> temporal.api.enums.v1.ScheduleOverlapPolicy
+	14, // 4: temporal.server.api.schedule.v1.BufferedStart.backoff_time:type_name -> google.protobuf.Timestamp
+	14, // 5: temporal.server.api.schedule.v1.BufferedStart.start_time:type_name -> google.protobuf.Timestamp
+	2,  // 6: temporal.server.api.schedule.v1.BufferedStart.completed:type_name -> temporal.server.api.schedule.v1.CompletedResult
+	1,  // 7: temporal.server.api.schedule.v1.BufferedStart.action_execution:type_name -> temporal.server.api.schedule.v1.ActionExecution
+	16, // 8: temporal.server.api.schedule.v1.ActionExecution.workflow_execution:type_name -> temporal.api.common.v1.WorkflowExecution
+	17, // 9: temporal.server.api.schedule.v1.ActionExecution.activity_execution:type_name -> temporal.api.common.v1.ActivityExecution
+	18, // 10: temporal.server.api.schedule.v1.CompletedResult.status:type_name -> temporal.api.enums.v1.WorkflowExecutionStatus
+	14, // 11: temporal.server.api.schedule.v1.CompletedResult.close_time:type_name -> google.protobuf.Timestamp
+	18, // 12: temporal.server.api.schedule.v1.CompletedResult.workflow_status:type_name -> temporal.api.enums.v1.WorkflowExecutionStatus
+	19, // 13: temporal.server.api.schedule.v1.CompletedResult.activity_status:type_name -> temporal.api.enums.v1.ActivityExecutionStatus
+	14, // 14: temporal.server.api.schedule.v1.InternalState.last_processed_time:type_name -> google.protobuf.Timestamp
+	0,  // 15: temporal.server.api.schedule.v1.InternalState.buffered_starts:type_name -> temporal.server.api.schedule.v1.BufferedStart
+	20, // 16: temporal.server.api.schedule.v1.InternalState.ongoing_backfills:type_name -> temporal.api.schedule.v1.BackfillRequest
+	21, // 17: temporal.server.api.schedule.v1.InternalState.last_completion_result:type_name -> temporal.api.common.v1.Payloads
+	22, // 18: temporal.server.api.schedule.v1.InternalState.continued_failure:type_name -> temporal.api.failure.v1.Failure
+	23, // 19: temporal.server.api.schedule.v1.StartScheduleArgs.schedule:type_name -> temporal.api.schedule.v1.Schedule
+	24, // 20: temporal.server.api.schedule.v1.StartScheduleArgs.info:type_name -> temporal.api.schedule.v1.ScheduleInfo
+	25, // 21: temporal.server.api.schedule.v1.StartScheduleArgs.initial_patch:type_name -> temporal.api.schedule.v1.SchedulePatch
+	3,  // 22: temporal.server.api.schedule.v1.StartScheduleArgs.state:type_name -> temporal.server.api.schedule.v1.InternalState
+	23, // 23: temporal.server.api.schedule.v1.FullUpdateRequest.schedule:type_name -> temporal.api.schedule.v1.Schedule
+	26, // 24: temporal.server.api.schedule.v1.FullUpdateRequest.search_attributes:type_name -> temporal.api.common.v1.SearchAttributes
+	23, // 25: temporal.server.api.schedule.v1.DescribeResponse.schedule:type_name -> temporal.api.schedule.v1.Schedule
+	24, // 26: temporal.server.api.schedule.v1.DescribeResponse.info:type_name -> temporal.api.schedule.v1.ScheduleInfo
+	16, // 27: temporal.server.api.schedule.v1.WatchWorkflowRequest.execution:type_name -> temporal.api.common.v1.WorkflowExecution
+	18, // 28: temporal.server.api.schedule.v1.WatchWorkflowResponse.status:type_name -> temporal.api.enums.v1.WorkflowExecutionStatus
+	21, // 29: temporal.server.api.schedule.v1.WatchWorkflowResponse.result:type_name -> temporal.api.common.v1.Payloads
+	22, // 30: temporal.server.api.schedule.v1.WatchWorkflowResponse.failure:type_name -> temporal.api.failure.v1.Failure
+	14, // 31: temporal.server.api.schedule.v1.WatchWorkflowResponse.close_time:type_name -> google.protobuf.Timestamp
+	27, // 32: temporal.server.api.schedule.v1.StartWorkflowRequest.request:type_name -> temporal.api.workflowservice.v1.StartWorkflowExecutionRequest
+	14, // 33: temporal.server.api.schedule.v1.StartWorkflowResponse.real_start_time:type_name -> google.protobuf.Timestamp
+	16, // 34: temporal.server.api.schedule.v1.CancelWorkflowRequest.execution:type_name -> temporal.api.common.v1.WorkflowExecution
+	16, // 35: temporal.server.api.schedule.v1.TerminateWorkflowRequest.execution:type_name -> temporal.api.common.v1.WorkflowExecution
+	14, // 36: temporal.server.api.schedule.v1.NextTimeCache.start_time:type_name -> google.protobuf.Timestamp
+	37, // [37:37] is the sub-list for method output_type
+	37, // [37:37] is the sub-list for method input_type
+	37, // [37:37] is the sub-list for extension type_name
+	37, // [37:37] is the sub-list for extension extendee
+	0,  // [0:37] is the sub-list for field type_name
 }
 
 func init() { file_temporal_server_api_schedule_v1_message_proto_init() }
@@ -1228,7 +1386,15 @@ func file_temporal_server_api_schedule_v1_message_proto_init() {
 	if File_temporal_server_api_schedule_v1_message_proto != nil {
 		return
 	}
-	file_temporal_server_api_schedule_v1_message_proto_msgTypes[7].OneofWrappers = []any{
+	file_temporal_server_api_schedule_v1_message_proto_msgTypes[1].OneofWrappers = []any{
+		(*ActionExecution_WorkflowExecution)(nil),
+		(*ActionExecution_ActivityExecution)(nil),
+	}
+	file_temporal_server_api_schedule_v1_message_proto_msgTypes[2].OneofWrappers = []any{
+		(*CompletedResult_WorkflowStatus)(nil),
+		(*CompletedResult_ActivityStatus)(nil),
+	}
+	file_temporal_server_api_schedule_v1_message_proto_msgTypes[8].OneofWrappers = []any{
 		(*WatchWorkflowResponse_Result)(nil),
 		(*WatchWorkflowResponse_Failure)(nil),
 	}
@@ -1238,7 +1404,7 @@ func file_temporal_server_api_schedule_v1_message_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_temporal_server_api_schedule_v1_message_proto_rawDesc), len(file_temporal_server_api_schedule_v1_message_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   13,
+			NumMessages:   14,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

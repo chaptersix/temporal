@@ -68,6 +68,7 @@ func (l *Library) Components() []*chasm.RegistrableComponent {
 				scheduleIdleCloseTimeSearchAttribute,
 				scheduleRunningWorkflowCountSearchAttribute,
 				scheduleBufferedStartsCountSearchAttribute,
+				scheduleActionTypeSearchAttribute,
 			),
 			// Exposes Tweakables to scheduler components via the CHASM context
 			// (see tweakablesFromContext).

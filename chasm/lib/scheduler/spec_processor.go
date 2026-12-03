@@ -177,14 +177,15 @@ func (s *SpecProcessorImpl) ProcessTimeRange(
 			droppedCount++
 			continue
 		}
-		bufferedStarts = append(bufferedStarts, &schedulespb.BufferedStart{
+		start := &schedulespb.BufferedStart{
 			NominalTime:   timestamppb.New(next.Nominal),
 			ActualTime:    timestamppb.New(next.Next),
 			OverlapPolicy: overlapPolicy,
 			Manual:        manual,
 			RequestId:     generateRequestID(scheduler, backfillID, next.Nominal, next.Next),
-			WorkflowId:    schedulerinternal.GenerateWorkflowID(workflowID, next.Nominal),
-		})
+		}
+		setStartExecutionID(start, scheduler.isActivityAction(), schedulerinternal.GenerateWorkflowID(workflowID, next.Nominal))
+		bufferedStarts = append(bufferedStarts, start)
 
 		if limit != nil {
 			if (*limit)--; *limit <= 0 {

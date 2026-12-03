@@ -64,6 +64,13 @@ var (
 		DefaultTweakables,
 		"A set of tweakable parameters for the CHASM scheduler.")
 
+	EnableActivityActions = dynamicconfig.NewNamespaceBoolSetting(
+		"scheduler.enableActivityActions",
+		false,
+		`Allows schedules with a start_activity action, which start standalone activities through the frontend's
+StartActivityExecution (also requires activity.enableCallbacks).`,
+	)
+
 	RetryPolicyInitialInterval = dynamicconfig.NewGlobalDurationSetting(
 		"scheduler.retryPolicy.initialInterval",
 		time.Second,

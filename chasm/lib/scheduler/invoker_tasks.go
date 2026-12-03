@@ -164,7 +164,7 @@ func (h *InvokerExecuteTaskHandler) Validate(
 	// If another execute task already happened to kick everything off, we don't need
 	// this one.
 	eligibleStarts := invoker.getEligibleBufferedStarts()
-	if len(invoker.GetTerminateWorkflows())+len(invoker.GetCancelWorkflows())+len(eligibleStarts) > 0 {
+	if invoker.hasPendingCancelsOrTerminates() || len(eligibleStarts) > 0 {
 		return true, nil
 	}
 	newTaggedMetricsHandler(h.metricsHandler, invoker.Scheduler.Get(ctx)).
@@ -247,6 +247,8 @@ func (h *InvokerExecuteTaskHandler) Execute(
 	ictx := h.newInvokerTaskHandlerContext(ctx, scheduler)
 	result = result.Append(h.terminateWorkflows(ictx, logger, metricsHandler, scheduler, invoker.GetTerminateWorkflows()))
 	result = result.Append(h.cancelWorkflows(ictx, logger, metricsHandler, scheduler, invoker.GetCancelWorkflows()))
+	result = result.Append(h.terminateActivities(ictx, logger, metricsHandler, scheduler, invoker.GetTerminateActions()))
+	result = result.Append(h.cancelActivities(ictx, logger, metricsHandler, scheduler, invoker.GetCancelActions()))
 	result = result.Append(h.startWorkflows(
 		ictx,
 		logger,
@@ -381,6 +383,82 @@ func (h *InvokerExecuteTaskHandler) terminateWorkflows(
 	return
 }
 
+// cancelActivities does a best-effort attempt to cancel all activity executions provided in targets.
+func (h *InvokerExecuteTaskHandler) cancelActivities(
+	ctx invokerTaskHandlerContext,
+	logger log.Logger,
+	metricsHandler metrics.Handler,
+	scheduler *Scheduler,
+	targets []*schedulespb.ActionExecution,
+) (result executeResult) {
+	var wg sync.WaitGroup
+	var resultMutex sync.Mutex
+
+	for _, target := range targets {
+		if !ctx.takeNextAction() {
+			break
+		}
+
+		// Run all cancels concurrently.
+		newCtx := ctx.Clone()
+		wg.Go(func() {
+			err := h.cancelActivity(newCtx, scheduler, target)
+
+			resultMutex.Lock()
+			defer resultMutex.Unlock()
+
+			if err != nil {
+				logger.Info("failed to cancel activity", tag.Error(err), tag.ActivityID(actionExecutionID(target)))
+				metricsHandler.Counter(metrics.ScheduleCancelWorkflowErrors.Name()).Record(1)
+			}
+
+			// Attempted once, as for Workflows.
+			result.CompletedActionCancels = append(result.CompletedActionCancels, target)
+		})
+	}
+
+	wg.Wait()
+	return
+}
+
+// terminateActivities does a best-effort attempt to terminate all activity executions provided in targets.
+func (h *InvokerExecuteTaskHandler) terminateActivities(
+	ctx invokerTaskHandlerContext,
+	logger log.Logger,
+	metricsHandler metrics.Handler,
+	scheduler *Scheduler,
+	targets []*schedulespb.ActionExecution,
+) (result executeResult) {
+	var wg sync.WaitGroup
+	var resultMutex sync.Mutex
+
+	for _, target := range targets {
+		if !ctx.takeNextAction() {
+			break
+		}
+
+		// Run all terminates concurrently.
+		newCtx := ctx.Clone()
+		wg.Go(func() {
+			err := h.terminateActivity(newCtx, scheduler, target)
+
+			resultMutex.Lock()
+			defer resultMutex.Unlock()
+
+			if err != nil {
+				logger.Info("failed to terminate activity", tag.Error(err), tag.ActivityID(actionExecutionID(target)))
+				metricsHandler.Counter(metrics.ScheduleTerminateWorkflowErrors.Name()).Record(1)
+			}
+
+			// Attempted once, as for Workflows.
+			result.CompletedActionTerminates = append(result.CompletedActionTerminates, target)
+		})
+	}
+
+	wg.Wait()
+	return
+}
+
 // startWorkflows executes the provided list of starts, returning a result with their outcomes.
 func (h *InvokerExecuteTaskHandler) startWorkflows(
 	ctx invokerTaskHandlerContext,
@@ -395,7 +473,7 @@ func (h *InvokerExecuteTaskHandler) startWorkflows(
 	now time.Time,
 ) (result executeResult) {
 	metricsWithTag := metricsHandler.WithTags(
-		metrics.StringTag(metrics.ScheduleActionTypeTag, metrics.ScheduleActionStartWorkflow))
+		metrics.StringTag(metrics.ScheduleActionTypeTag, scheduler.actionTypeName()))
 
 	var wg sync.WaitGroup
 	var resultMutex sync.Mutex
@@ -415,22 +493,27 @@ func (h *InvokerExecuteTaskHandler) startWorkflows(
 		// Run all starts concurrently.
 		newCtx := ctx.Clone()
 		wg.Go(func() {
-			err := h.startWorkflow(
-				newCtx,
-				metricsHandler,
-				scheduler,
-				start,
-				lastCompletionState,
-				schedulerRef,
-				timeSkippingConfig,
-				timeSkippingStatePropagation,
-			)
+			var err error
+			if isActivityStart(start) {
+				err = h.startActivity(newCtx, metricsWithTag, scheduler, start, schedulerRef)
+			} else {
+				err = h.startWorkflow(
+					newCtx,
+					metricsHandler,
+					scheduler,
+					start,
+					lastCompletionState,
+					schedulerRef,
+					timeSkippingConfig,
+					timeSkippingStatePropagation,
+				)
+			}
 
 			resultMutex.Lock()
 			defer resultMutex.Unlock()
 
 			if err != nil {
-				logger.Info("failed to start workflow", tag.Error(err))
+				logger.Info("failed to start action", tag.Error(err))
 
 				// Don't count "already started" for the error metric or retry, as it is most likely
 				// due to misconfiguration.
@@ -493,8 +576,7 @@ func (h *InvokerProcessBufferTaskHandler) Execute(
 	invoker.getOrCreateEventLog(ctx).LogEvent(ctx, "processBufferTask executed")
 
 	// Make sure we have something to start.
-	executionInfo := scheduler.Schedule.GetAction().GetStartWorkflow()
-	if executionInfo == nil {
+	if scheduler.Schedule.GetAction().GetStartWorkflow() == nil && !scheduler.isActivityAction() {
 		return queueerrors.NewUnprocessableTaskError("schedules must have an Action set")
 	}
 
@@ -536,7 +618,7 @@ func (h *InvokerProcessBufferTaskHandler) processBuffer(
 	invoker *Invoker,
 	scheduler *Scheduler,
 ) (result processBufferResult) {
-	runningWorkflows := invoker.runningWorkflowExecutions()
+	running := invoker.runningActionExecutions()
 	result.missedCatchupByActionRunning = make(map[bool]int64)
 
 	// Processing ignores starts that are already executing or backing off. An existing
@@ -586,7 +668,7 @@ func (h *InvokerProcessBufferTaskHandler) processBuffer(
 				// was already past this start's deadline.
 				// Note: if no prior action completed, DesiredTime is zero-valued,
 				// so After(deadline) is false, correctly yielding actionRunning=false.
-				actionRunning := len(runningWorkflows) > 0 ||
+				actionRunning := len(running) > 0 ||
 					start.GetDesiredTime().AsTime().After(deadline)
 				result.missedCatchupByActionRunning[actionRunning]++
 			}
@@ -613,10 +695,21 @@ func (h *InvokerProcessBufferTaskHandler) processBuffer(
 	})
 
 	// Terminate overrides cancel if both are requested.
+	var runningWorkflows []*commonpb.WorkflowExecution
+	var runningActions []*schedulespb.ActionExecution
+	for _, execution := range running {
+		if wf := execution.GetWorkflowExecution(); wf != nil {
+			runningWorkflows = append(runningWorkflows, wf)
+		} else {
+			runningActions = append(runningActions, execution)
+		}
+	}
 	if action.NeedTerminate {
 		result.terminateWorkflows = runningWorkflows
+		result.terminateActions = runningActions
 	} else if action.NeedCancel {
 		result.cancelWorkflows = runningWorkflows
+		result.cancelActions = runningActions
 	}
 
 	return
@@ -649,22 +742,26 @@ func (h *InvokerProcessBufferTaskHandler) startWorkflowDeadline(
 	scheduler *Scheduler,
 	start *schedulespb.BufferedStart,
 ) time.Time {
-	var timeout time.Duration
+	return startDeadline(ctx.Now(scheduler), scheduler, start, h.config.Tweakables(scheduler.Namespace))
+}
 
+// startDeadline returns the latest time at which a buffered start should be started, instead of dropped.
+func startDeadline(
+	now time.Time,
+	scheduler *Scheduler,
+	start *schedulespb.BufferedStart,
+	tweakables Tweakables,
+) time.Time {
 	if start.Manual {
 		// For manual starts, use a default value in the future, as the catchup window
 		// doesn't apply. Manual starts may only time out through max attempt count,
 		// not deadline.
-		return ctx.Now(scheduler).Add(time.Hour)
+		return now.Add(time.Hour)
 	}
 
 	// Set request deadline based on the schedule's catchup window, which is the
 	// latest time that it's acceptable to start this workflow.
-	tweakables := h.config.Tweakables(scheduler.Namespace)
-	timeout = catchupWindow(scheduler, tweakables)
-
-	timeout = max(timeout, startWorkflowMinDeadline)
-
+	timeout := max(catchupWindow(scheduler, tweakables), startWorkflowMinDeadline)
 	return start.ActualTime.AsTime().Add(timeout)
 }
 
@@ -780,6 +877,97 @@ func (h *InvokerExecuteTaskHandler) startWorkflow(
 	return nil
 }
 
+// startActivity starts a buffered start's standalone activity through the frontend, so that the start is metered
+// like a client's. The reserved TemporalScheduledById and TemporalScheduledStartTime search attributes identify the
+// schedule; the frontend only accepts them from internal callers.
+func (h *InvokerExecuteTaskHandler) startActivity(
+	ctx context.Context,
+	metricsHandler metrics.Handler,
+	scheduler *Scheduler,
+	start *schedulespb.BufferedStart,
+	schedulerRef []byte,
+) error {
+	// Inclusive bound: Attempt is 1-based, so the attempt numbered
+	// InvokerMaxStartAttempts is the last one that gets an RPC.
+	if start.Attempt > InvokerMaxStartAttempts {
+		return errRetryLimitExceeded
+	}
+
+	// Get rate limiter permission once per buffered start, on the first attempt only.
+	if start.Attempt == 1 {
+		delay, err := h.getRateLimiterPermission()
+		if err != nil {
+			return err
+		}
+		if delay > 0 {
+			return newRateLimitedError(delay)
+		}
+	}
+
+	request := scheduler.newStartActivityRequest(start)
+	request.Namespace = scheduler.Namespace
+	request.RequestId = start.RequestId
+	request.SearchAttributes = scheduler.startActivitySearchAttributes(start.NominalTime.AsTime())
+	tracksCompletionResult := internal.TracksCompletionResult(start.GetOverlapPolicy())
+	if tracksCompletionResult {
+		callback, err := chasm.GenerateNexusCallback(schedulerRef, start.RequestId, h.config.EncodeInternalTokenWithEnvelope(scheduler.Namespace))
+		if err != nil {
+			return err
+		}
+		request.CompletionCallbacks = []*commonpb.Callback{callback}
+	}
+
+	result, err := h.frontendClient.StartActivityExecution(ctx, request)
+	if err != nil {
+		return err
+	}
+	actualStartTime := h.timeSource.Now()
+
+	// Set metadata on the cloned start, which recordExecuteResult copies back to the Invoker's BufferedStarts.
+	setStartRunID(start, result.GetRunId())
+	start.StartTime = timestamppb.New(actualStartTime)
+	start.HasCallback = tracksCompletionResult
+
+	// Record time taken from action eligible to activity started, as for Workflow starts.
+	if !start.Manual {
+		desiredTime := cmp.Or(start.DesiredTime, start.ActualTime)
+		metricsHandler.Timer(metrics.ScheduleActionDelay.Name()).Record(actualStartTime.Sub(desiredTime.AsTime()))
+		metricsHandler.Timer(metrics.ScheduleActionE2EDelay.Name()).Record(actualStartTime.Sub(start.ActualTime.AsTime()))
+	}
+	return nil
+}
+
+func (h *InvokerExecuteTaskHandler) terminateActivity(
+	ctx context.Context,
+	scheduler *Scheduler,
+	target *schedulespb.ActionExecution,
+) error {
+	// Target the recorded run, so a delayed request can't affect a newer run that reuses the activity ID.
+	_, err := h.frontendClient.TerminateActivityExecution(ctx, &workflowservice.TerminateActivityExecutionRequest{
+		Namespace:  scheduler.Namespace,
+		ActivityId: actionExecutionID(target),
+		RunId:      actionRunID(target),
+		Identity:   scheduler.identity(),
+		Reason:     "terminated by schedule overlap policy",
+	})
+	return err
+}
+
+func (h *InvokerExecuteTaskHandler) cancelActivity(
+	ctx context.Context,
+	scheduler *Scheduler,
+	target *schedulespb.ActionExecution,
+) error {
+	_, err := h.frontendClient.RequestCancelActivityExecution(ctx, &workflowservice.RequestCancelActivityExecutionRequest{
+		Namespace:  scheduler.Namespace,
+		ActivityId: actionExecutionID(target),
+		RunId:      actionRunID(target),
+		Identity:   scheduler.identity(),
+		Reason:     "cancelled by schedule overlap policy",
+	})
+	return err
+}
+
 func (h *InvokerExecuteTaskHandler) terminateWorkflow(
 	ctx context.Context,
 	scheduler *Scheduler,
@@ -827,8 +1015,9 @@ func (h *InvokerExecuteTaskHandler) getRateLimiterPermission() (delay time.Durat
 }
 
 func isAlreadyStartedError(err error) bool {
-	var expectedErr *serviceerror.WorkflowExecutionAlreadyStarted
-	return errors.As(err, &expectedErr)
+	var workflowErr *serviceerror.WorkflowExecutionAlreadyStarted
+	var activityErr *serviceerror.ActivityExecutionAlreadyStarted
+	return errors.As(err, &workflowErr) || errors.As(err, &activityErr)
 }
 
 func isRateLimitedError(err error) (time.Duration, bool) {
