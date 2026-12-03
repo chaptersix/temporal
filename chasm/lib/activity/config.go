@@ -54,6 +54,13 @@ var (
 Only consulted when activity.enableCallbacks is set.`,
 	)
 
+	EnableInternalNexusOperations = dynamicconfig.NewNamespaceBoolSetting(
+		"activity.enableInternalNexusOperations",
+		false,
+		`Enables the internal ActivityService operations on the __temporal_system Nexus endpoint, which server
+components, e.g. schedules, use to start and terminate standalone activities.`,
+	)
+
 	EnableStandaloneActivityOperatorCommands = dynamicconfig.NewNamespaceBoolSetting(
 		"history.enableStandaloneActivityOperatorCommands",
 		false,
@@ -72,6 +79,7 @@ type Config struct {
 	Enabled                                   dynamicconfig.BoolPropertyFnWithNamespaceFilter
 	EnableEagerStart                          dynamicconfig.BoolPropertyFnWithNamespaceFilter
 	EnableStandaloneActivityOperatorCommands  dynamicconfig.BoolPropertyFnWithNamespaceFilter
+	EnableInternalNexusOperations             dynamicconfig.BoolPropertyFnWithNamespaceFilter
 	LongPollBuffer                            dynamicconfig.DurationPropertyFnWithNamespaceFilter
 	LongPollTimeout                           dynamicconfig.DurationPropertyFnWithNamespaceFilter
 	MaxIDLengthLimit                          dynamicconfig.IntPropertyFn
@@ -96,6 +104,7 @@ func ConfigProvider(dc *dynamicconfig.Collection) *Config {
 		Enabled:                                   Enabled.Get(dc),
 		EnableEagerStart:                          EnableEagerStart.Get(dc),
 		EnableStandaloneActivityOperatorCommands:  EnableStandaloneActivityOperatorCommands.Get(dc),
+		EnableInternalNexusOperations:             EnableInternalNexusOperations.Get(dc),
 		LongPollBuffer:                            LongPollBuffer.Get(dc),
 		LongPollTimeout:                           LongPollTimeout.Get(dc),
 		MaxIDLengthLimit:                          dynamicconfig.MaxIDLengthLimit.Get(dc),

@@ -19,6 +19,7 @@ import (
 	"go.temporal.io/server/common"
 	"go.temporal.io/server/common/contextutil"
 	"go.temporal.io/server/common/log/tag"
+	"go.temporal.io/server/common/metrics"
 	"go.temporal.io/server/common/payload"
 	"go.temporal.io/server/common/primitives/timestamp"
 	"go.temporal.io/server/common/searchattribute/sadefs"
@@ -74,12 +75,17 @@ const ScheduleIdleCloseTimeName = "ScheduleIdleCloseTime"
 const ScheduleRunningWorkflowCountName = "ScheduleRunningWorkflowCount"
 const ScheduleBufferedStartsCountName = "ScheduleBufferedStartsCount"
 
+// ScheduleActionTypeName is the scheduler-managed search attribute holding the schedule's current action type, e.g.
+// "start_workflow" or "start_activity".
+const ScheduleActionTypeName = "ScheduleActionType"
+
 var (
 	executionStatusSearchAttribute              = chasm.NewSearchAttributeKeyword("ExecutionStatus", chasm.SearchAttributeFieldLowCardinalityKeyword01)
 	scheduleNextActionTimeSearchAttribute       = chasm.NewSearchAttributeDateTime(ScheduleNextActionTimeName, chasm.SearchAttributeFieldDateTime01)
 	scheduleIdleCloseTimeSearchAttribute        = chasm.NewSearchAttributeDateTime(ScheduleIdleCloseTimeName, chasm.SearchAttributeFieldDateTime02)
 	scheduleRunningWorkflowCountSearchAttribute = chasm.NewSearchAttributeInt(ScheduleRunningWorkflowCountName, chasm.SearchAttributeFieldInt01)
 	scheduleBufferedStartsCountSearchAttribute  = chasm.NewSearchAttributeInt(ScheduleBufferedStartsCountName, chasm.SearchAttributeFieldInt02)
+	scheduleActionTypeSearchAttribute           = chasm.NewSearchAttributeKeyword(ScheduleActionTypeName, chasm.SearchAttributeFieldKeyword01)
 )
 
 var initialSerializedConflictToken = serializeConflictToken(scheduler.InitialConflictToken)
@@ -395,6 +401,14 @@ func (s *Scheduler) IsExecutionSkippable(ctx chasm.Context) bool {
 
 func (s *Scheduler) ContextMetadata(_ chasm.Context) map[string]string {
 	md := make(map[string]string, 2)
+	if a := s.Schedule.GetAction().GetStartActivity(); a != nil {
+		if activityType := a.GetActivityType().GetName(); activityType != "" {
+			md[contextutil.MetadataKeyStandaloneActivityType] = activityType
+		}
+		if tq := a.GetTaskQueue().GetName(); tq != "" {
+			md[contextutil.MetadataKeyStandaloneActivityTaskQueue] = tq
+		}
+	}
 	if wfType := s.Schedule.GetAction().GetStartWorkflow().GetWorkflowType().GetName(); wfType != "" {
 		md[contextutil.MetadataKeyWorkflowType] = wfType
 	}
@@ -502,10 +516,57 @@ func (s *Scheduler) getCompiledSpec(specBuilder *scheduler.SpecBuilder) (*schedu
 	return s.compiledSpec, nil
 }
 
-// WorkflowID returns the Workflow ID given as part of the request spec.
-// During start generation, nominal time is suffixed to this ID.
+// WorkflowID returns the execution ID given as part of the request spec: the Workflow ID for Workflow actions, or
+// the Activity ID for Activity actions. During start generation, nominal time is suffixed to this ID.
 func (s *Scheduler) WorkflowID() string {
+	if a := s.Schedule.GetAction().GetStartActivity(); a != nil {
+		return a.GetActivityId()
+	}
 	return s.Schedule.GetAction().GetStartWorkflow().GetWorkflowId()
+}
+
+// isActivityAction reports whether the schedule starts standalone Activities.
+func (s *Scheduler) isActivityAction() bool {
+	return s.Schedule.GetAction().GetStartActivity() != nil
+}
+
+// actionTypeName names the schedule's current action type, as used by the ScheduleActionType search attribute and
+// the schedule_action metric tag.
+func (s *Scheduler) actionTypeName() string {
+	if s.isActivityAction() {
+		return metrics.ScheduleActionStartActivity
+	}
+	return metrics.ScheduleActionStartWorkflow
+}
+
+// newStartActivityRequest builds the StartActivityExecution request for a buffered start. The namespace and request
+// ID are set by the operation processor, and the completion callback by the operation handler. The scheduler-managed
+// search attributes are passed separately, on the internal request.
+func (s *Scheduler) newStartActivityRequest(start *schedulespb.BufferedStart) *workflowservice.StartActivityExecutionRequest {
+	action := s.Schedule.GetAction().GetStartActivity()
+	reusePolicy := enumspb.ACTIVITY_ID_REUSE_POLICY_REJECT_DUPLICATE
+	if start.GetManual() {
+		reusePolicy = enumspb.ACTIVITY_ID_REUSE_POLICY_ALLOW_DUPLICATE
+	}
+	return &workflowservice.StartActivityExecutionRequest{
+		Identity:               s.identity(),
+		ActivityId:             startExecutionID(start),
+		ActivityType:           action.GetActivityType(),
+		TaskQueue:              action.GetTaskQueue(),
+		ScheduleToCloseTimeout: action.GetScheduleToCloseTimeout(),
+		ScheduleToStartTimeout: action.GetScheduleToStartTimeout(),
+		StartToCloseTimeout:    action.GetStartToCloseTimeout(),
+		HeartbeatTimeout:       action.GetHeartbeatTimeout(),
+		RetryPolicy:            action.GetRetryPolicy(),
+		Input:                  action.GetInput(),
+		IdReusePolicy:          reusePolicy,
+		IdConflictPolicy:       enumspb.ACTIVITY_ID_CONFLICT_POLICY_FAIL,
+		SearchAttributes:       action.GetSearchAttributes(),
+		Header:                 action.GetHeader(),
+		UserMetadata:           action.GetUserMetadata(),
+		Priority:               action.GetPriority(),
+		StartDelay:             action.GetStartDelay(),
+	}
 }
 
 func (s *Scheduler) jitterSeed() string {
@@ -572,7 +633,7 @@ func (s *Scheduler) computeLastEventTime(ctx chasm.Context) time.Time {
 	// the past and close it before InvokerExecuteTask runs.
 	if tweakablesFromContext(ctx).EnablePendingStartIdleFix {
 		for _, start := range s.Invoker.Get(ctx).GetBufferedStarts() {
-			if start.GetRunId() == "" {
+			if startRunID(start) == "" {
 				latest = util.MaxTime(latest, start.GetActualTime().AsTime())
 			}
 		}
@@ -671,19 +732,13 @@ func (s *Scheduler) recordActionResult(result *schedulerActionResult) {
 	s.Info.MissedCatchupWindow += result.missedCatchupWindow
 }
 
+// recordRecentAction records a start-only action, or a completed action, in the stored recent actions. A nil
+// completed result records the action as running.
 func (s *Scheduler) recordRecentAction(
 	start *schedulespb.BufferedStart,
-	status enumspb.WorkflowExecutionStatus,
+	completed *schedulespb.CompletedResult,
 ) {
-	s.Info.RecentActions = append(s.Info.RecentActions, &schedulepb.ScheduleActionResult{
-		ScheduleTime: start.GetActualTime(),
-		ActualTime:   start.GetStartTime(),
-		StartWorkflowResult: &commonpb.WorkflowExecution{
-			WorkflowId: start.GetWorkflowId(),
-			RunId:      start.GetRunId(),
-		},
-		StartWorkflowStatus: status,
-	})
+	s.Info.RecentActions = append(s.Info.RecentActions, newScheduleActionResult(start, completed))
 	slices.SortFunc(s.Info.RecentActions, func(a, b *schedulepb.ScheduleActionResult) int {
 		return a.GetActualTime().AsTime().Compare(b.GetActualTime().AsTime())
 	})
@@ -695,7 +750,7 @@ func (s *Scheduler) recordStartOnlyActions(
 	starts []*schedulespb.BufferedStart,
 ) {
 	for _, start := range starts {
-		s.recordRecentAction(start, enumspb.WORKFLOW_EXECUTION_STATUS_RUNNING)
+		s.recordRecentAction(start, nil)
 	}
 	if len(starts) > 0 {
 		// These starts have no completion callback to rearm an idle task after
@@ -706,6 +761,43 @@ func (s *Scheduler) recordStartOnlyActions(
 
 func (s *Scheduler) recentActions(ctx chasm.Context) []*schedulepb.ScheduleActionResult {
 	return s.Invoker.Get(ctx).recentActions(s.Info.GetRecentActions())
+}
+
+// newScheduleActionResult projects a started BufferedStart into the public action result, typed by the start's
+// recorded execution. Workflow results also populate the legacy Workflow fields for older clients. A nil completed
+// result is reported as running.
+func newScheduleActionResult(
+	start *schedulespb.BufferedStart,
+	completed *schedulespb.CompletedResult,
+) *schedulepb.ScheduleActionResult {
+	result := &schedulepb.ScheduleActionResult{
+		ScheduleTime: start.GetActualTime(),
+		ActualTime:   start.GetStartTime(),
+	}
+	if isActivityStart(start) {
+		status := enumspb.ACTIVITY_EXECUTION_STATUS_RUNNING
+		if completed != nil {
+			status = completed.GetActivityStatus()
+		}
+		result.Result = &schedulepb.ScheduleActionResult_ActivityResult{
+			ActivityResult: &schedulepb.ActivityScheduleActionResult{
+				Execution: &commonpb.ActivityExecution{ActivityId: startExecutionID(start), RunId: startRunID(start)},
+				Status:    status,
+			},
+		}
+		return result
+	}
+	status := enumspb.WORKFLOW_EXECUTION_STATUS_RUNNING
+	if completed != nil {
+		status = completedWorkflowStatus(completed)
+	}
+	execution := &commonpb.WorkflowExecution{WorkflowId: startExecutionID(start), RunId: startRunID(start)}
+	result.StartWorkflowResult = execution
+	result.StartWorkflowStatus = status
+	result.Result = &schedulepb.ScheduleActionResult_WorkflowResult{
+		WorkflowResult: &schedulepb.WorkflowScheduleActionResult{Execution: execution, Status: status},
+	}
+	return result
 }
 
 // Describe returns the current state of the Scheduler for DescribeSchedule requests.
@@ -751,6 +843,17 @@ func (s *Scheduler) Describe(
 	invoker := s.Invoker.Get(ctx)
 	info := common.CloneProto(s.Info)
 	info.RunningWorkflows = invoker.runningWorkflowExecutions()
+	for _, action := range invoker.runningActionExecutions() {
+		executionType := enumspb.EXECUTION_TYPE_WORKFLOW
+		if action.GetActivityExecution() != nil {
+			executionType = enumspb.EXECUTION_TYPE_ACTIVITY
+		}
+		info.RunningExecutions = append(info.RunningExecutions, &commonpb.Execution{
+			Type:       executionType,
+			BusinessId: actionExecutionID(action),
+			RunId:      actionRunID(action),
+		})
+	}
 	info.RecentActions = s.recentActions(ctx)
 	info.FutureActionTimes = futureActionTimes
 	// Only starts that have not reached StartWorkflowExecution count as buffered.
@@ -888,6 +991,9 @@ func (s *Scheduler) MigrateToWorkflow(
 	if ctx.GetTimeSkippingInfo() != nil {
 		return nil, ErrTimeSkippingMigration
 	}
+	if s.isActivityAction() {
+		return nil, serviceerror.NewFailedPrecondition("schedules with start_activity actions cannot migrate to the workflow-backed scheduler")
+	}
 
 	// Save pre-migration paused state, mark migration as pending, then pause.
 	s.WorkflowMigration = &schedulerpb.WorkflowMigrationState{
@@ -923,6 +1029,9 @@ func (s *Scheduler) Update(
 	}
 	if !s.validateConflictToken(req.FrontendRequest.ConflictToken) {
 		return nil, ErrConflictTokenMismatch
+	}
+	if s.isActivityAction() != (req.FrontendRequest.GetSchedule().GetAction().GetStartActivity() != nil) {
+		return nil, serviceerror.NewInvalidArgument("changing a schedule's action type is not supported")
 	}
 	// Update custom search attributes.
 	if req.FrontendRequest.GetSearchAttributes() != nil {
@@ -1025,6 +1134,7 @@ func (s *Scheduler) SearchAttributes(ctx chasm.Context) []chasm.SearchAttributeK
 	out := []chasm.SearchAttributeKeyValue{
 		executionStatusSearchAttribute.Value(s.executionStatus()),
 		chasm.SearchAttributeTemporalSchedulePaused.Value(s.Schedule.GetState().GetPaused()),
+		scheduleActionTypeSearchAttribute.Value(s.actionTypeName()),
 	}
 	if !s.Closed {
 		if gen := s.Generator.Get(ctx); len(gen.FutureActionTimes) > 0 {
@@ -1035,7 +1145,8 @@ func (s *Scheduler) SearchAttributes(ctx chasm.Context) []chasm.SearchAttributeK
 		}
 
 		invoker := s.Invoker.Get(ctx)
-		runningWorkflowCount := int64(len(invoker.runningWorkflowExecutions()))
+		// Counts running executions of every action type.
+		runningWorkflowCount := int64(len(invoker.runningActionExecutions()))
 		bufferedStartsCount := int64(invoker.bufferedStartsCount())
 
 		// Emitted even when zero so that exact and range queries both work.
@@ -1082,7 +1193,7 @@ func (s *Scheduler) ListInfo(
 	})
 	recentActions = util.SliceTail(recentActions, recentActionCountForList)
 
-	return &schedulepb.ScheduleListInfo{
+	listInfo := &schedulepb.ScheduleListInfo{
 		Spec:              spec,
 		WorkflowType:      s.Schedule.Action.GetStartWorkflow().GetWorkflowType(),
 		Notes:             s.Schedule.State.Notes,
@@ -1090,6 +1201,16 @@ func (s *Scheduler) ListInfo(
 		RecentActions:     recentActions,
 		FutureActionTimes: generator.FutureActionTimes,
 	}
+	if a := s.Schedule.GetAction().GetStartActivity(); a != nil {
+		listInfo.ActionInfo = &schedulepb.ScheduleListInfo_ActivityInfo{
+			ActivityInfo: &schedulepb.ActivityScheduleActionInfo{ActivityType: a.GetActivityType()},
+		}
+	} else if wf := s.Schedule.GetAction().GetStartWorkflow(); wf != nil {
+		listInfo.ActionInfo = &schedulepb.ScheduleListInfo_WorkflowInfo{
+			WorkflowInfo: &schedulepb.WorkflowScheduleActionInfo{WorkflowType: wf.GetWorkflowType()},
+		}
+	}
+	return listInfo
 }
 
 // startWorkflowSearchAttributes returns the search attributes to be applied to

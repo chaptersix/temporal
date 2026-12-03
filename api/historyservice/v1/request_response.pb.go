@@ -10353,8 +10353,11 @@ func (x *StartNexusOperationRequest) GetRequest() *v114.StartOperationRequest {
 }
 
 type StartNexusOperationResponse struct {
-	state         protoimpl.MessageState       `protogen:"open.v1"`
-	Response      *v114.StartOperationResponse `protobuf:"bytes,1,opt,name=response,proto3" json:"response,omitempty"`
+	state    protoimpl.MessageState       `protogen:"open.v1"`
+	Response *v114.StartOperationResponse `protobuf:"bytes,1,opt,name=response,proto3" json:"response,omitempty"`
+	// True if the operation's handler reported that its start created a new execution, rather than returning an
+	// existing one, e.g. for a retried request with the same request ID. Only operations that report it set it.
+	Created       bool `protobuf:"varint,2,opt,name=created,proto3" json:"created,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -10394,6 +10397,13 @@ func (x *StartNexusOperationResponse) GetResponse() *v114.StartOperationResponse
 		return x.Response
 	}
 	return nil
+}
+
+func (x *StartNexusOperationResponse) GetCreated() bool {
+	if x != nil {
+		return x.Created
+	}
+	return false
 }
 
 type CancelNexusOperationRequest struct {
@@ -11726,9 +11736,10 @@ const file_temporal_server_api_historyservice_v1_request_response_proto_rawDesc 
 	"\fnamespace_id\x18\x01 \x01(\tR\vnamespaceId\x12\x19\n" +
 	"\bshard_id\x18\x02 \x01(\x05R\ashardId\x12F\n" +
 	"\arequest\x18\x03 \x01(\v2,.temporal.api.nexus.v1.StartOperationRequestR\arequest:\x0e\x92\xc4\x03\n" +
-	"\x1a\bshard_id\"h\n" +
+	"\x1a\bshard_id\"\x82\x01\n" +
 	"\x1bStartNexusOperationResponse\x12I\n" +
-	"\bresponse\x18\x01 \x01(\v2-.temporal.api.nexus.v1.StartOperationResponseR\bresponse\"\xb4\x01\n" +
+	"\bresponse\x18\x01 \x01(\v2-.temporal.api.nexus.v1.StartOperationResponseR\bresponse\x12\x18\n" +
+	"\acreated\x18\x02 \x01(\bR\acreated\"\xb4\x01\n" +
 	"\x1bCancelNexusOperationRequest\x12!\n" +
 	"\fnamespace_id\x18\x01 \x01(\tR\vnamespaceId\x12\x19\n" +
 	"\bshard_id\x18\x02 \x01(\x05R\ashardId\x12G\n" +

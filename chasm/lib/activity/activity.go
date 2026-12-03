@@ -653,10 +653,17 @@ func (a *Activity) validateActivityTaskToken(
 // SearchAttributes implements chasm.VisibilitySearchAttributesProvider interface.
 // Returns the current search attribute values for this activity execution.
 func (a *Activity) SearchAttributes(_ chasm.Context) []chasm.SearchAttributeKeyValue {
-	return []chasm.SearchAttributeKeyValue{
+	attrs := []chasm.SearchAttributeKeyValue{
 		TypeSearchAttribute.Value(a.GetActivityType().GetName()),
 		StatusSearchAttribute.Value(InternalStatusToAPIStatus(a.GetStatus()).String()),
 		chasm.SearchAttributeTaskQueue.Value(a.GetTaskQueue().GetName()),
 		chasm.SearchAttributeExecutionTime.Value(a.firstDispatchTime()),
 	}
+	if a.GetScheduledById() != "" {
+		attrs = append(attrs,
+			chasm.SearchAttributeTemporalScheduledByID.Value(a.GetScheduledById()),
+			chasm.SearchAttributeTemporalScheduledStartTime.Value(a.GetScheduledStartTime().AsTime()),
+		)
+	}
+	return attrs
 }

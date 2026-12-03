@@ -2895,8 +2895,12 @@ func (x *WorkerCommandsTask) GetCommands() []*v110.WorkerCommand {
 }
 
 type NexusInvocationTaskInfo struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Attempt       int32                  `protobuf:"varint,1,opt,name=attempt,proto3" json:"attempt,omitempty"`
+	state   protoimpl.MessageState `protogen:"open.v1"`
+	Attempt int32                  `protobuf:"varint,1,opt,name=attempt,proto3" json:"attempt,omitempty"`
+	// Service and operation of the invoked Nexus operation, so task consumers can tell operations apart without
+	// loading the operation's state machine. Empty in tasks written before these fields were added.
+	Service       string `protobuf:"bytes,2,opt,name=service,proto3" json:"service,omitempty"`
+	Operation     string `protobuf:"bytes,3,opt,name=operation,proto3" json:"operation,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2936,6 +2940,20 @@ func (x *NexusInvocationTaskInfo) GetAttempt() int32 {
 		return x.Attempt
 	}
 	return 0
+}
+
+func (x *NexusInvocationTaskInfo) GetService() string {
+	if x != nil {
+		return x.Service
+	}
+	return ""
+}
+
+func (x *NexusInvocationTaskInfo) GetOperation() string {
+	if x != nil {
+		return x.Operation
+	}
+	return ""
 }
 
 type NexusCancelationTaskInfo struct {
@@ -5610,9 +5628,11 @@ const file_temporal_server_api_persistence_v1_executions_proto_rawDesc = "" +
 	" \x01(\v26.temporal.server.api.persistence.v1.WorkerCommandsTaskH\x00R\x12workerCommandsTaskB\x0e\n" +
 	"\ftask_details\"W\n" +
 	"\x12WorkerCommandsTask\x12A\n" +
-	"\bcommands\x18\x01 \x03(\v2%.temporal.api.worker.v1.WorkerCommandR\bcommands\"3\n" +
+	"\bcommands\x18\x01 \x03(\v2%.temporal.api.worker.v1.WorkerCommandR\bcommands\"k\n" +
 	"\x17NexusInvocationTaskInfo\x12\x18\n" +
-	"\aattempt\x18\x01 \x01(\x05R\aattempt\"4\n" +
+	"\aattempt\x18\x01 \x01(\x05R\aattempt\x12\x18\n" +
+	"\aservice\x18\x02 \x01(\tR\aservice\x12\x1c\n" +
+	"\toperation\x18\x03 \x01(\tR\toperation\"4\n" +
 	"\x18NexusCancelationTaskInfo\x12\x18\n" +
 	"\aattempt\x18\x01 \x01(\x05R\aattempt\"\xf1\x1d\n" +
 	"\fActivityInfo\x12\x18\n" +

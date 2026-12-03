@@ -2679,6 +2679,7 @@ func (h *Handler) StartNexusOperation(
 		Operation: req.GetRequest().GetOperation(),
 		Header:    options.Header,
 	})
+	ctx, startInfo := commonnexus.WithSystemStartInfo(ctx)
 
 	// Invoke the operation via the handler
 	if h.nexusHandler == nil {
@@ -2760,6 +2761,7 @@ func (h *Handler) StartNexusOperation(
 
 	return &historyservice.StartNexusOperationResponse{
 		Response: response,
+		Created:  startInfo.Created,
 	}, nil
 }
 func (h *Handler) CancelNexusOperation(

@@ -79,6 +79,10 @@ func (TimeoutTaskSerializer) Serialize(hsm.Task) ([]byte, error) {
 type InvocationTask struct {
 	EndpointName string
 	Attempt      int32
+	// Service and Operation identify the invoked operation. They're empty for tasks persisted before they were
+	// recorded.
+	Service   string
+	Operation string
 }
 
 var _ hsm.Task = InvocationTask{}
@@ -110,13 +114,22 @@ func (InvocationTaskSerializer) Deserialize(data []byte, attrs hsm.TaskAttribute
 	if err != nil {
 		return nil, serialization.NewDeserializationError(enumspb.ENCODING_TYPE_PROTO3, err)
 	}
-	return InvocationTask{EndpointName: attrs.Destination, Attempt: info.Attempt}, nil
+	return InvocationTask{
+		EndpointName: attrs.Destination,
+		Attempt:      info.GetAttempt(),
+		Service:      info.GetService(),
+		Operation:    info.GetOperation(),
+	}, nil
 }
 
 func (InvocationTaskSerializer) Serialize(task hsm.Task) ([]byte, error) {
 	switch task := task.(type) {
 	case InvocationTask:
-		return proto.Marshal(&persistencespb.NexusInvocationTaskInfo{Attempt: task.Attempt})
+		return proto.Marshal(&persistencespb.NexusInvocationTaskInfo{
+			Attempt:   task.Attempt,
+			Service:   task.Service,
+			Operation: task.Operation,
+		})
 	default:
 		return nil, serviceerror.NewInternalf("unknown HSM task type while serializing: %v", task)
 	}

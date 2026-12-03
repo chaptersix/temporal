@@ -1470,6 +1470,9 @@ message StartNexusOperationRequest {
 
 message StartNexusOperationResponse {
   temporal.api.nexus.v1.StartOperationResponse response = 1;
+  // True if the operation's handler reported that its start created a new execution, rather than returning an
+  // existing one, e.g. for a retried request with the same request ID. Only operations that report it set it.
+  bool created = 2;
 }
 
 message CancelNexusOperationRequest {

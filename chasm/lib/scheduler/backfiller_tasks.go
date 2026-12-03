@@ -244,18 +244,16 @@ func (b *BackfillerTaskHandler) processTrigger(
 	nowpb := backfiller.GetLastProcessedTime()
 	now := nowpb.AsTime()
 	requestID := generateRequestID(scheduler, backfiller.GetBackfillId(), now, now)
-	workflowID := schedulerinternal.GenerateWorkflowID(scheduler.WorkflowID(), now)
-	result.BufferedStarts = []*schedulespb.BufferedStart{
-		{
-			NominalTime:   nowpb,
-			ActualTime:    nowpb,
-			DesiredTime:   nowpb,
-			OverlapPolicy: overlapPolicy,
-			Manual:        true,
-			RequestId:     requestID,
-			WorkflowId:    workflowID,
-		},
+	start := &schedulespb.BufferedStart{
+		NominalTime:   nowpb,
+		ActualTime:    nowpb,
+		DesiredTime:   nowpb,
+		OverlapPolicy: overlapPolicy,
+		Manual:        true,
+		RequestId:     requestID,
 	}
+	setStartExecutionID(start, scheduler.isActivityAction(), schedulerinternal.GenerateWorkflowID(scheduler.WorkflowID(), now))
+	result.BufferedStarts = []*schedulespb.BufferedStart{start}
 	result.Complete = true
 
 	return
