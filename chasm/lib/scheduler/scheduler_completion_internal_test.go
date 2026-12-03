@@ -17,10 +17,11 @@ import (
 func TestCompletedResultFromNexusCompletion(t *testing.T) {
 	closeTime := timestamppb.New(time.Now().UTC())
 	tests := []struct {
-		name       string
-		completion *persistencespb.ChasmNexusCompletion
-		wantStatus enumspb.WorkflowExecutionStatus
-		wantErr    bool
+		name               string
+		completion         *persistencespb.ChasmNexusCompletion
+		wantStatus         enumspb.WorkflowExecutionStatus
+		wantActivityStatus enumspb.ActivityExecutionStatus
+		wantErr            bool
 	}{
 		{name: "nil completion", wantErr: true},
 		{
@@ -41,7 +42,8 @@ func TestCompletedResultFromNexusCompletion(t *testing.T) {
 				Outcome:   &persistencespb.ChasmNexusCompletion_Success{Success: &commonpb.Payload{}},
 				CloseTime: closeTime,
 			},
-			wantStatus: enumspb.WORKFLOW_EXECUTION_STATUS_COMPLETED,
+			wantStatus:         enumspb.WORKFLOW_EXECUTION_STATUS_COMPLETED,
+			wantActivityStatus: enumspb.ACTIVITY_EXECUTION_STATUS_COMPLETED,
 		},
 		{
 			name: "failure",
@@ -49,7 +51,8 @@ func TestCompletedResultFromNexusCompletion(t *testing.T) {
 				Outcome:   &persistencespb.ChasmNexusCompletion_Failure{Failure: &failurepb.Failure{}},
 				CloseTime: closeTime,
 			},
-			wantStatus: enumspb.WORKFLOW_EXECUTION_STATUS_FAILED,
+			wantStatus:         enumspb.WORKFLOW_EXECUTION_STATUS_FAILED,
+			wantActivityStatus: enumspb.ACTIVITY_EXECUTION_STATUS_FAILED,
 		},
 		{
 			name: "canceled",
@@ -59,7 +62,8 @@ func TestCompletedResultFromNexusCompletion(t *testing.T) {
 				}},
 				CloseTime: closeTime,
 			},
-			wantStatus: enumspb.WORKFLOW_EXECUTION_STATUS_CANCELED,
+			wantStatus:         enumspb.WORKFLOW_EXECUTION_STATUS_CANCELED,
+			wantActivityStatus: enumspb.ACTIVITY_EXECUTION_STATUS_CANCELED,
 		},
 		{
 			name: "timed out",
@@ -69,7 +73,8 @@ func TestCompletedResultFromNexusCompletion(t *testing.T) {
 				}},
 				CloseTime: closeTime,
 			},
-			wantStatus: enumspb.WORKFLOW_EXECUTION_STATUS_TIMED_OUT,
+			wantStatus:         enumspb.WORKFLOW_EXECUTION_STATUS_TIMED_OUT,
+			wantActivityStatus: enumspb.ACTIVITY_EXECUTION_STATUS_TIMED_OUT,
 		},
 		{
 			name: "terminated",
@@ -79,13 +84,14 @@ func TestCompletedResultFromNexusCompletion(t *testing.T) {
 				}},
 				CloseTime: closeTime,
 			},
-			wantStatus: enumspb.WORKFLOW_EXECUTION_STATUS_TERMINATED,
+			wantStatus:         enumspb.WORKFLOW_EXECUTION_STATUS_TERMINATED,
+			wantActivityStatus: enumspb.ACTIVITY_EXECUTION_STATUS_TERMINATED,
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			completed, err := completedResultFromNexusCompletion(tt.completion)
+			completed, err := completedResultFromNexusCompletion(tt.completion, false)
 			if tt.wantErr {
 				var invalidArgument *serviceerror.InvalidArgument
 				require.ErrorAs(t, err, &invalidArgument)
@@ -94,7 +100,14 @@ func TestCompletedResultFromNexusCompletion(t *testing.T) {
 			}
 			require.NoError(t, err)
 			require.Equal(t, tt.wantStatus, completed.GetStatus())
+			require.Equal(t, tt.wantStatus, completed.GetWorkflowStatus())
 			require.Equal(t, closeTime, completed.GetCloseTime())
+
+			activityCompleted, err := completedResultFromNexusCompletion(tt.completion, true)
+			require.NoError(t, err)
+			require.Equal(t, tt.wantActivityStatus, activityCompleted.GetActivityStatus())
+			require.Equal(t, enumspb.WORKFLOW_EXECUTION_STATUS_UNSPECIFIED, activityCompleted.GetStatus())
+			require.Equal(t, closeTime, activityCompleted.GetCloseTime())
 		})
 	}
 }

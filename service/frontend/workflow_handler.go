@@ -3974,6 +3974,12 @@ func (wh *WorkflowHandler) CreateSchedule(
 	if err = wh.validateStartWorkflowArgsForSchedule(namespaceName, request.GetSchedule().GetAction().GetStartWorkflow()); err != nil {
 		return nil, err
 	}
+	if err = wh.validateStartActivityArgsForSchedule(namespaceName, request.GetSchedule()); err != nil {
+		return nil, err
+	}
+	if request.GetSchedule().GetAction().GetStartActivity() != nil && !useChasmScheduler {
+		return nil, serviceerror.NewInvalidArgument("start_activity schedule actions require the CHASM scheduler")
+	}
 
 	if startWorkflow := request.GetSchedule().GetAction().GetStartWorkflow(); startWorkflow != nil {
 		metricsHandler := wh.metricsScope(ctx).WithTags(metrics.HeaderCallsiteTag("CreateSchedule"))
@@ -4039,6 +4045,34 @@ func isSchedulerErrorLegacyRoutable(err error) bool {
 }
 
 // Validates inner start workflow request. Note that this can mutate search attributes if present.
+// validateStartActivityArgsForSchedule validates a start_activity schedule action. Full Activity request
+// validation runs when the scheduler dispatches each start through the __temporal_system Nexus endpoint.
+func (wh *WorkflowHandler) validateStartActivityArgsForSchedule(
+	namespaceName namespace.Name,
+	schedule *schedulepb.Schedule,
+) error {
+	startActivity := schedule.GetAction().GetStartActivity()
+	if startActivity == nil {
+		return nil
+	}
+	if !wh.config.EnableScheduledActivities(namespaceName.String()) {
+		return serviceerror.NewInvalidArgument("start_activity schedule actions are not enabled for this namespace")
+	}
+	if schedule.GetPolicies().GetKeepOriginalWorkflowId() {
+		return serviceerror.NewInvalidArgument("keep_original_workflow_id is not supported for start_activity actions")
+	}
+	if startActivity.GetActivityId() == "" {
+		return serviceerror.NewInvalidArgument("ActivityId is not set on start_activity action")
+	}
+	if err := wh.validator.ValidateWorkflowID(startActivity.GetActivityId() + scheduler.AppendedTimestampForValidation); err != nil {
+		return err
+	}
+	if startActivity.GetActivityType().GetName() == "" {
+		return serviceerror.NewInvalidArgument("ActivityType is not set on start_activity action")
+	}
+	return tqid.NormalizeAndValidateUserDefined(startActivity.GetTaskQueue(), "", "", wh.config.MaxIDLengthLimit())
+}
+
 func (wh *WorkflowHandler) validateStartWorkflowArgsForSchedule(
 	namespaceName namespace.Name,
 	startWorkflow *workflowpb.NewWorkflowExecutionInfo,
@@ -4775,6 +4809,9 @@ func (wh *WorkflowHandler) UpdateSchedule(
 		namespaceName,
 		request.GetSchedule().GetAction().GetStartWorkflow(),
 	); err != nil {
+		return nil, err
+	}
+	if err := wh.validateStartActivityArgsForSchedule(namespaceName, request.GetSchedule()); err != nil {
 		return nil, err
 	}
 
@@ -7150,11 +7187,15 @@ func (wh *WorkflowHandler) validateSchedulePayloadSize(
 	memo *commonpb.Memo,
 	operation string,
 ) error {
-	action := schedule.GetAction().GetStartWorkflow()
-	if action == nil {
-		return serviceerror.NewInvalidArgument("Only StartWorkflow action is supported for schedules")
+	var inputSize int
+	if action := schedule.GetAction().GetStartWorkflow(); action != nil {
+		inputSize = action.GetInput().Size()
+	} else if action := schedule.GetAction().GetStartActivity(); action != nil {
+		inputSize = action.GetInput().Size()
+	} else {
+		return serviceerror.NewInvalidArgument("Only StartWorkflow and StartActivity actions are supported for schedules")
 	}
-	payloadSize := memo.Size() + action.GetInput().Size()
+	payloadSize := memo.Size() + inputSize
 	sizeLimitError := wh.config.BlobSizeLimitError(namespaceName)
 	sizeLimitWarn := wh.config.BlobSizeLimitWarn(namespaceName)
 	return common.CheckEventBlobSizeLimit(

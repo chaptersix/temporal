@@ -4,6 +4,7 @@ package temporal.server.api.schedule.v1;
 
 import "google/protobuf/timestamp.proto";
 import "temporal/api/common/v1/message.proto";
+import "temporal/api/enums/v1/activity.proto";
 import "temporal/api/enums/v1/schedule.proto";
 import "temporal/api/enums/v1/workflow.proto";
 import "temporal/api/failure/v1/message.proto";
@@ -53,15 +54,32 @@ message BufferedStart {
   // attached. False when a BufferedStart originated from a migrated V1
   // workflow. Only used by CHASM scheduler, for migration from V1.
   bool has_callback = 13;
+  // The execution this start targets, typed by action. Only used by the CHASM scheduler. The execution ID is set when
+  // the start is buffered and the run ID once the start succeeds. Activity starts only use this field. Workflow starts
+  // also populate workflow_id and run_id, and records without this field are Workflow starts.
+  ActionExecution action_execution = 14;
 }
 
-// Result when a workflow execution has completed.
+// A reference to an execution started by a schedule action.
+message ActionExecution {
+  oneof execution {
+    temporal.api.common.v1.WorkflowExecution workflow_execution = 1;
+    temporal.api.common.v1.ActivityExecution activity_execution = 2;
+  }
+}
+
+// Result when an action's execution has completed.
 // Only used by the CHASM scheduler.
 message CompletedResult {
-  // The final status of the workflow execution.
+  // The final status of a workflow execution. Records without action_status are Workflow results.
   temporal.api.enums.v1.WorkflowExecutionStatus status = 1;
-  // The time the workflow closed.
+  // The time the execution closed.
   google.protobuf.Timestamp close_time = 2;
+  // The final status of the execution, typed by action. Workflow results also populate status.
+  oneof action_status {
+    temporal.api.enums.v1.WorkflowExecutionStatus workflow_status = 3;
+    temporal.api.enums.v1.ActivityExecutionStatus activity_status = 4;
+  }
 }
 
 message InternalState {

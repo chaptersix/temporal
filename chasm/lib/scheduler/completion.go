@@ -5,8 +5,6 @@ import (
 	"strings"
 
 	enumspb "go.temporal.io/api/enums/v1"
-	failurepb "go.temporal.io/api/failure/v1"
-	"go.temporal.io/api/serviceerror"
 	workflowpb "go.temporal.io/api/workflow/v1"
 	persistencespb "go.temporal.io/server/api/persistence/v1"
 	schedulespb "go.temporal.io/server/api/schedule/v1"
@@ -25,38 +23,18 @@ const (
 
 var _ chasm.NexusCompletionHandler = &Scheduler{}
 
-// completedResultFromNexusCompletion restores the workflow status represented by
-// a Nexus completion's success/failure union. This preserves the status model used
-// by the V1 watcher: success is COMPLETED, while failure details distinguish
-// CANCELED, TIMED_OUT, and TERMINATED from a generic FAILED result.
+// completedResultFromNexusCompletion records the outcome represented by a Nexus completion with the status type of
+// the start's action. For Workflows this preserves the status model used by the V1 watcher: success is COMPLETED,
+// while failure details distinguish CANCELED, TIMED_OUT, and TERMINATED from a generic FAILED result.
 func completedResultFromNexusCompletion(
 	info *persistencespb.ChasmNexusCompletion,
+	isActivity bool,
 ) (*schedulespb.CompletedResult, error) {
-	var status enumspb.WorkflowExecutionStatus
-	switch outcome := info.GetOutcome().(type) {
-	case *persistencespb.ChasmNexusCompletion_Failure:
-		if outcome.Failure == nil {
-			return nil, serviceerror.NewInvalidArgument("invalid completion failure")
-		}
-		switch outcome.Failure.FailureInfo.(type) {
-		case *failurepb.Failure_CanceledFailureInfo:
-			status = enumspb.WORKFLOW_EXECUTION_STATUS_CANCELED
-		case *failurepb.Failure_TimeoutFailureInfo:
-			status = enumspb.WORKFLOW_EXECUTION_STATUS_TIMED_OUT
-		case *failurepb.Failure_TerminatedFailureInfo:
-			status = enumspb.WORKFLOW_EXECUTION_STATUS_TERMINATED
-		default:
-			status = enumspb.WORKFLOW_EXECUTION_STATUS_FAILED
-		}
-	case *persistencespb.ChasmNexusCompletion_Success:
-		status = enumspb.WORKFLOW_EXECUTION_STATUS_COMPLETED
-	default:
-		return nil, serviceerror.NewInvalidArgument("invalid completion outcome")
+	outcome, err := outcomeFromNexusCompletion(info)
+	if err != nil {
+		return nil, err
 	}
-	return &schedulespb.CompletedResult{
-		Status:    status,
-		CloseTime: info.GetCloseTime(),
-	}, nil
+	return newCompletedResult(isActivity, outcome, info.GetCloseTime()), nil
 }
 
 // completedResultFromWorkflowInfo applies the V1 watcher semantics to a status
@@ -81,10 +59,7 @@ func completedResultFromWorkflowInfo(
 		enumspb.WORKFLOW_EXECUTION_STATUS_CANCELED,
 		enumspb.WORKFLOW_EXECUTION_STATUS_TERMINATED,
 		enumspb.WORKFLOW_EXECUTION_STATUS_TIMED_OUT:
-		return &schedulespb.CompletedResult{
-			Status:    status,
-			CloseTime: wfInfo.GetCloseTime(),
-		}, nil
+		return newWorkflowCompletedResult(status, wfInfo.GetCloseTime()), nil
 	default:
 		return nil, fmt.Errorf("unexpected workflow execution status: %s", status)
 	}
@@ -128,7 +103,7 @@ func (s *Scheduler) HandleNexusCompletion(
 		)
 		return nil
 	}
-	if !internal.TracksCompletionResult(start.GetOverlapPolicy()) && start.GetRunId() == "" {
+	if !internal.TracksCompletionResult(start.GetOverlapPolicy()) && startRunID(start) == "" {
 		// A callback can beat the start RPC response. Preserve the pending entry
 		// until that response records its identity and action count.
 		metricsHandler.Counter(metrics.ScheduleCallbackIgnored.Name()).Record(
@@ -158,7 +133,7 @@ func (s *Scheduler) HandleNexusCompletion(
 	}
 
 	// TODO - also record payload sizes once we have metrics wired into CHASM context.
-	completed, err := completedResultFromNexusCompletion(info)
+	completed, err := completedResultFromNexusCompletion(info, isActivityStart(start))
 	if err != nil {
 		return err
 	}
@@ -194,7 +169,11 @@ func (s *Scheduler) completeAction(
 		)
 		return false
 	}
-	workflowID := start.GetWorkflowId()
+	executionID := startExecutionID(start)
+	executionKind := "workflow"
+	if isActivityStart(start) {
+		executionKind = "activity"
+	}
 	tracksCompletionResult := internal.TracksCompletionResult(start.GetOverlapPolicy())
 
 	if outcome != nil && tracksCompletionResult {
@@ -215,13 +194,13 @@ func (s *Scheduler) completeAction(
 	}
 
 	if shouldPauseOnFailure(
-		completed.Status,
+		completed,
 		tracksCompletionResult,
 		s.Schedule.Policies.PauseOnFailure,
 		s.Schedule.State.Paused,
 	) {
 		s.Schedule.State.Paused = true
-		s.Schedule.State.Notes = fmt.Sprintf("paused, workflow %s: %s", strings.ToLower(completed.Status.String()), workflowID)
+		s.Schedule.State.Notes = fmt.Sprintf("paused, %s %s: %s", executionKind, completedStatusName(completed), executionID)
 		s.updateConflictToken()
 	}
 	start.HasCallback = true
@@ -230,14 +209,21 @@ func (s *Scheduler) completeAction(
 }
 
 func shouldPauseOnFailure(
-	status enumspb.WorkflowExecutionStatus,
+	completed *schedulespb.CompletedResult,
 	tracksCompletionResult bool,
 	pauseOnFailureEnabled bool,
 	currentlyPaused bool,
 ) bool {
 	return tracksCompletionResult &&
-		(status == enumspb.WORKFLOW_EXECUTION_STATUS_FAILED ||
-			status == enumspb.WORKFLOW_EXECUTION_STATUS_TIMED_OUT) &&
+		isFailedResult(completed) &&
 		pauseOnFailureEnabled &&
 		!currentlyPaused
+}
+
+// completedStatusName returns the lowercase status name used in pause notes, e.g. "failed".
+func completedStatusName(completed *schedulespb.CompletedResult) string {
+	if s, ok := completed.GetActionStatus().(*schedulespb.CompletedResult_ActivityStatus); ok {
+		return strings.ToLower(s.ActivityStatus.String())
+	}
+	return strings.ToLower(completedWorkflowStatus(completed).String())
 }
